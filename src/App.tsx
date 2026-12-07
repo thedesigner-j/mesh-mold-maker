@@ -45,24 +45,38 @@ export default function App() {
   // ---- Geometry worker
   const workerRef = useRef<Worker | null>(null);
   const reqId = useRef(0);
-  useEffect(() => {
+  const lastReq = useRef<{ req: WorkerRequest; retried: boolean } | null>(null);
+  const startWorker = useCallback(() => {
+    workerRef.current?.terminate();
     const w = new Worker(new URL('./geometry/worker.ts', import.meta.url), { type: 'module' });
     w.onmessage = (ev: MessageEvent<WorkerResponse>) => {
       const msg = ev.data;
       if (msg.id !== reqId.current) return; // stale
-      setBuilding(false);
       if (msg.type === 'error') {
-        setBuildError(msg.message);
+        // The geometry engine can't recover from a WebAssembly fault; restart it and retry once.
+        const last = lastReq.current;
+        if (/memory|bounds|abort|unreachable/i.test(msg.message) && last && !last.retried) {
+          last.retried = true;
+          startWorker().postMessage(last.req);
+          return;
+        }
+        setBuilding(false);
+        setBuildError(/memory|bounds|abort|unreachable/i.test(msg.message) ? 'The design is too heavy to build at this size. Try a smaller size or turn off strand thickening.' : msg.message);
         return;
       }
+      setBuilding(false);
       setBuildError(null);
       setParts(msg.parts);
       setInfo(msg.info);
       setWarnings(msg.warnings);
     };
     workerRef.current = w;
-    return () => w.terminate();
+    return w;
   }, []);
+  useEffect(() => {
+    startWorker();
+    return () => workerRef.current?.terminate();
+  }, [startWorker]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -70,6 +84,7 @@ export default function App() {
       const id = ++reqId.current;
       setBuilding(true);
       const req: WorkerRequest = { type: 'build', id, settings, pattern: laid.pattern };
+      lastReq.current = { req, retried: false };
       workerRef.current.postMessage(req);
     }, 300);
     return () => clearTimeout(t);
@@ -234,7 +249,12 @@ export default function App() {
               )}
               {s.shape === 'flat' && <p className="hint">No forming: you get the flat mesh only, at the size you set.</p>}
 
-              {info?.notes.map((n) => <p key={n} className="meta">{n}{info.holeCount ? ` · ${info.holeCount} openings · ${(info.openArea * 100).toFixed(0)}% open` : ''}</p>)}
+              {info && (
+                <p className="meta">
+                  {info.notes.map((n) => <span key={n}>{n}<br /></span>)}
+                  {info.holeCount ? `${info.holeCount} openings · ${(info.openArea * 100).toFixed(0)}% open` : ''}
+                </p>
+              )}
               <Next onClick={() => setStep(2)} />
             </section>
           )}
@@ -244,6 +264,7 @@ export default function App() {
               <h2>Print &amp; fit</h2>
               <Num label="Mesh thickness" unit="mm" value={s.meshThickness} min={0.4} max={4} step={0.1} onChange={(v) => set('meshThickness', v)} />
               <Num label="Minimum strand width" unit="mm" value={s.minStrand} min={0.4} max={5} step={0.1} onChange={(v) => set('minStrand', v)} />
+              <Seg label="Thinner strands" value={s.autoThicken ? 'on' : 'off'} onChange={(v) => set('autoThicken', v === 'on')} options={[['on', 'Thicken to minimum'], ['off', 'Leave as drawn']]} />
               <Num label="Solid edge" unit="mm" value={s.edgeBorder} min={0} max={10} step={0.5} onChange={(v) => set('edgeBorder', v)} />
               <Num label="Clearance" unit="mm" value={s.clearance} min={0} max={1} step={0.05} onChange={(v) => set('clearance', v)} />
               {(s.shape === 'dome' || s.shape === 'pillow') && (
@@ -339,7 +360,7 @@ function designBoxWidth(svg: ParsedSvg) {
 
 const CAPTIONS: Record<ViewId, string> = {
   formed: 'The finished piece after forming.',
-  blank: 'The flat mesh you print. Red marks strands thinner than the minimum.',
+  blank: 'The flat mesh you print. Red marks strands still thinner than the minimum.',
   assembly: 'The mold set, exploded in the order you use it.',
   cavity: 'Shown as it sits on the print bed.',
   plug: 'Shown as it sits on the print bed.',

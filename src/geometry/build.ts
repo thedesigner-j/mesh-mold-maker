@@ -24,6 +24,8 @@ class Ctx {
   readonly CS: ManifoldToplevel['CrossSection'];
   readonly M: ManifoldToplevel['Manifold'];
   readonly s: Settings;
+  /** Last thin-strand result, so the check doesn't redo the expensive opening. */
+  thinCache: { mat: CrossSection; thin: CrossSection } | null = null;
   constructor(wasm: ManifoldToplevel, s: Settings) {
     this.s = s;
     this.CS = wasm.CrossSection;
@@ -117,18 +119,63 @@ function rotateDesign(ctx: Ctx, d: Design): Design {
 /** Design material inside a forming region, plus a solid border just inside its edge. */
 function materialIn(ctx: Ctx, d: Design, region: CrossSection, mode: Pattern['mode']): CrossSection {
   let m = ctx.keep(d.material.intersect(region));
+  if (ctx.s.autoThicken) m = thicken(ctx, m, region);
   const border = Math.max(ctx.s.edgeBorder, mode === 'solid' ? 0 : ctx.s.minStrand);
   if (border > 0) m = ctx.keep(m.add(ctx.keep(region.subtract(ctx.keep(region.offset(-border, 'Round'))))));
   return m;
+}
+
+/**
+ * Widen strands thinner than the minimum.
+ * Thin areas are what a morphological opening (erode then dilate by half the minimum) removes.
+ * If most of the design is thin (a fine lattice), the whole design grows evenly, which is fast and keeps
+ * openings' shapes; otherwise only the thin areas grow. The outline itself never moves.
+ * Width of the thin strands is estimated as 2 × area ÷ perimeter.
+ */
+function thinOf(ctx: Ctx, cs: CrossSection): CrossSection {
+  const m = ctx.s.minStrand;
+  const opened = ctx.keep(ctx.keep(cs.offset(-m / 2 + 0.01, 'Round')).offset(m / 2 - 0.01, 'Round'));
+  const t = ctx.keep(cs.subtract(opened));
+  return ctx.keep(ctx.keep(t.offset(-m * 0.08, 'Round')).offset(m * 0.08, 'Round'));
+}
+
+function thicken(ctx: Ctx, mat: CrossSection, region: CrossSection): CrossSection {
+  const m = ctx.s.minStrand;
+  const widthOf = (cs: CrossSection) => {
+    const per = cs.toPolygons().reduce((sum, poly) => sum + perimeter(poly), 0);
+    return per > 0 ? (2 * cs.area()) / per : m;
+  };
+  const before = mat.area();
+  let cur = mat;
+  let thin = thinOf(ctx, cur);
+  if (thin.area() < m * m) {
+    ctx.thinCache = { mat, thin };
+    return mat;
+  }
+  const original = widthOf(thin);
+  const everywhere = thin.area() > 0.25 * before;
+  for (let pass = 0; pass < 3 && thin.area() >= m * m; pass++) {
+    const d = pass === 0 ? Math.max(m * 0.08, (m - widthOf(thin)) / 2 + 0.03) : m * 0.08;
+    const grown = everywhere ? ctx.keep(cur.offset(d, 'Miter', 2)) : ctx.keep(ctx.CS.union([cur, ctx.keep(thin.offset(d, 'Miter', 2))]));
+    cur = ctx.keep(grown.intersect(region));
+    thin = thinOf(ctx, cur);
+  }
+  ctx.thinCache = { mat: cur, thin };
+  ctx.notes.push(`Thin strands (about ${original.toFixed(2)} mm) thickened to ${m} mm; solid area +${(((cur.area() - before) / Math.max(before, 1e-9)) * 100).toFixed(0)}%`);
+  return cur;
+}
+
+function perimeter(poly: Vec2[]): number {
+  let p = 0;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) p += Math.hypot(poly[i][0] - poly[j][0], poly[i][1] - poly[j][1]);
+  return p;
 }
 
 // ---------------------------------------------------------------- shared checks
 
 function checkStrands(ctx: Ctx, mat: CrossSection): CrossSection {
   const m = ctx.s.minStrand;
-  const opened = ctx.keep(ctx.keep(mat.offset(-m / 2 + 0.01, 'Round')).offset(m / 2 - 0.01, 'Round'));
-  let thin = ctx.keep(mat.subtract(opened));
-  thin = ctx.keep(ctx.keep(thin.offset(-m * 0.08, 'Round')).offset(m * 0.08, 'Round'));
+  const thin = ctx.thinCache?.mat === mat ? ctx.thinCache.thin : thinOf(ctx, mat);
   const a = thin.area();
   if (a > m * m) {
     ctx.warnings.push(`Some strands are thinner than ${m} mm (red on the flat blank, about ${a.toFixed(0)} mm²). Make the design bigger, thicken them, or lower the minimum.`);

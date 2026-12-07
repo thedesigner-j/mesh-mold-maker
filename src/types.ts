@@ -50,6 +50,7 @@ export interface Settings {
   // Print and fit
   meshThickness: number;
   minStrand: number;
+  autoThicken: boolean; // widen strands thinner than minStrand up to it
   clearance: number;
   edgeBorder: number; // mm of solid border added just inside the outline
   flangeWidth: number; // mm, clamp rim outside the forming area (dome, pillow)
@@ -74,6 +75,7 @@ export const DEFAULT_SETTINGS: Settings = {
   wrapOverlap: 6,
   meshThickness: 1.2,
   minStrand: 1.2,
+  autoThicken: true,
   clearance: 0.2,
   edgeBorder: 0,
   flangeWidth: 16,

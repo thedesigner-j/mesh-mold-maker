@@ -62,6 +62,8 @@ const cases: [string, Pattern, Partial<Settings>][] = [
   ['bend 180° along height', grille, { shape: 'bend', bendAngle: 180, bendAlong: 'height' }],
   ['wrap / grille', grille, { shape: 'wrap' }],
   ['flat / grille', grille, { shape: 'flat' }],
+  ['flat / thicken 1.4→2 mm', grille, { shape: 'flat', minStrand: 2 }],
+  ['flat / no thicken', grille, { shape: 'flat', minStrand: 2, autoThicken: false }],
 ];
 
 for (const [name, pattern, over] of cases) {
