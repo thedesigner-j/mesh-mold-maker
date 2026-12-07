@@ -388,13 +388,19 @@ function buildDome(ctx: Ctx, d: Design, mode: Pattern['mode'], out: Partial<Reco
 
 const HINGE_HOLE_R = 1.6;
 const LIP_W = 16; // thumb lip width along the edge
-const LIP_OUT = 6; // how far the lip sticks out past the rim
+const LIP_OUT = 8; // how far the lip sticks out past the rim
+const CATCH_OUT = 3.5; // how far the bottom half's catch tab sticks out past the rim (the lip overhangs it for the thumb)
+const CATCH_W = 12; // catch tab width
+const KEY_W = 5; // key on the lip, and the notch it drops into
+const KEY_D = 2.2; // how far the notch reaches into the catch tab
 
 interface Tabs {
   hinges: Vec2[]; // hole centres
   hingeShape: CrossSection;
   lip: CrossSection; // top half only: overhangs the bottom half where the box opens
-  scallop: CrossSection; // cut from the bottom half's rim under the lip
+  catchTab: CrossSection; // bottom half only: a shorter tab under the lip
+  notch: CrossSection; // cut into the outer edge of the catch tab
+  key: CrossSection; // under the lip; drops into the notch, flush with the bottom half's outside face
   dir: Vec2; // outward direction of the hinge side
 }
 
@@ -402,7 +408,7 @@ interface Tabs {
  * Hinge tab(s) on the chosen side and a thumb lip straight across.
  * A wide, flat side gets two hinges; a pointed or rounded one (a heart's tip) gets one.
  */
-function placeTabs(ctx: Ctx, polys: Vec2[][], field: PuffField, side: Settings['hingeSide'], F: number, keepClear: number): Tabs {
+function placeTabs(ctx: Ctx, polys: Vec2[][], field: PuffField, side: Settings['hingeSide'], F: number, fit: number): Tabs {
   const dir: Vec2 = side === 'bottom' ? [0, -1] : side === 'top' ? [0, 1] : side === 'left' ? [-1, 0] : [1, 0];
   const perp: Vec2 = [-dir[1], dir[0]];
   const U = (p: Vec2) => p[0] * perp[0] + p[1] * perp[1];
@@ -452,11 +458,27 @@ function placeTabs(ctx: Ctx, polys: Vec2[][], field: PuffField, side: Settings['
   const at = (c: Vec2, k: number) => ctx.circle(r, 24, c[0] + perp[0] * k, c[1] + perp[1] * k);
   const base: Vec2 = [P[0] - n[0] * 1.5, P[1] - n[1] * 1.5];
   const lip = ctx.keep(ctx.CS.hull([at(base, hw), at(base, -hw), at(end, hw), at(end, -hw)]));
-  // Scallop under the lip on the bottom half: stops short of the groove (keepClear from the outline)
-  const R = LIP_W / 2 + 1;
-  const sc = clear([P[0] + n[0] * (F + R - 2), P[1] + n[1] * (F + R - 2)], n, R + F - 2);
-  const scallop = ctx.keep(ctx.circle(R, 48, sc[0] - n[0] * 2, sc[1] - n[1] * 2).subtract(ctx.keep(ctx.keep(new ctx.CS(polys, 'EvenOdd')).offset(keepClear, 'Round'))));
-  return { hinges: hinges.map((h) => h.q), hingeShape: ctx.keep(ctx.CS.union(hinges.map((h) => h.shape))), lip, scallop, dir };
+  // Catch: the bottom half has a shorter tab under the lip with a notch in its outer edge; a key under the
+  // lip drops into the notch and sits flush with its outside, so the halves can't slide or twist apart.
+  // The lip reaches past the catch tab, leaving room for a thumb to push it open.
+  const tip: Vec2 = [end[0] + n[0] * r, end[1] + n[1] * r];
+  const catchEnd: Vec2 = [tip[0] - n[0] * (LIP_OUT - CATCH_OUT), tip[1] - n[1] * (LIP_OUT - CATCH_OUT)];
+  const rc = 2, chw = CATCH_W / 2 - rc;
+  const atc = (c: Vec2, k: number) => ctx.circle(rc, 24, c[0] + perp[0] * k, c[1] + perp[1] * k);
+  const catchC: Vec2 = [catchEnd[0] - n[0] * rc, catchEnd[1] - n[1] * rc];
+  const catchTab = ctx.keep(ctx.CS.hull([atc(base, chw), atc(base, -chw), atc(catchC, chw), atc(catchC, -chw)]));
+  // rectangles along n from `from` (distance back from catchEnd) to `to`, `w` wide
+  const box = (w: number, from: number, to: number) => {
+    const a: Vec2 = [catchEnd[0] - n[0] * from, catchEnd[1] - n[1] * from], b: Vec2 = [catchEnd[0] - n[0] * to, catchEnd[1] - n[1] * to];
+    const h = w / 2;
+    return ctx.keep(new ctx.CS([[
+      [a[0] + perp[0] * h, a[1] + perp[1] * h], [b[0] + perp[0] * h, b[1] + perp[1] * h],
+      [b[0] - perp[0] * h, b[1] - perp[1] * h], [a[0] - perp[0] * h, a[1] - perp[1] * h],
+    ]], 'NonZero'));
+  };
+  const notch = box(KEY_W + 2 * fit, KEY_D + fit, -1);
+  const key = box(KEY_W, KEY_D, 0);
+  return { hinges: hinges.map((h) => h.q), hingeShape: ctx.keep(ctx.CS.union(hinges.map((h) => h.shape))), lip, catchTab, notch, key, dir };
 }
 
 /** Split rings that join the hinge holes of the two halves. */
@@ -512,7 +534,7 @@ function buildBox(ctx: Ctx, d: Design, mode: Pattern['mode'], out: Partial<Recor
 
   // 2D, in the closed box's coordinates (as seen from the front): outline + thin rim (+ hinge and clasp tabs)
   const gw = RIDGE_W + 2 * Math.max(0.15, c);
-  const tabs = two ? placeTabs(ctx, polys, field, s.hingeSide, F, F / 2 + gw / 2 + 0.4) : null;
+  const tabs = two ? placeTabs(ctx, polys, field, s.hingeSide, F, Math.max(0.15, c)) : null;
   const rimOuter = ctx.keep(O.offset(F, 'Round'));
   const withHinges = tabs ? ctx.keep(rimOuter.add(tabs.hingeShape)) : rimOuter;
   const S = tabs ? ctx.keep(withHinges.add(tabs.lip)) : rimOuter; // largest silhouette: sets the mold recess
@@ -525,7 +547,7 @@ function buildBox(ctx: Ctx, d: Design, mode: Pattern['mode'], out: Partial<Recor
   const band = (w: number) => ctx.keep(ctx.keep(O.offset(F / 2 + w / 2, 'Round')).subtract(ctx.keep(O.offset(F / 2 - w / 2, 'Round'))));
   const hingeHoles = circles(tabs?.hinges ?? [], HINGE_HOLE_R);
   const rimFront = tabs ? ctx.keep(rim.subtract(hingeHoles)) : rim;
-  const rimBack = tabs ? ctx.keep(ctx.keep(ctx.keep(withHinges.subtract(inner)).subtract(hingeHoles)).subtract(tabs.scallop)) : null;
+  const rimBack = tabs ? ctx.keep(ctx.keep(ctx.keep(ctx.keep(withHinges.add(tabs.catchTab)).subtract(inner)).subtract(hingeHoles)).subtract(tabs.notch)) : null;
 
   // Each blank is modelled as it prints and as it sits in its mold: outside face on the bed (z = 0),
   // mesh z ∈ [0, t], rim z ∈ [0, tR], inside face up. The back half's mold coordinates match the closed
@@ -541,7 +563,10 @@ function buildBox(ctx: Ctx, d: Design, mode: Pattern['mode'], out: Partial<Recor
     }));
 
   const frontParts = [slab(my(mat), t), slab(my(rimFront), tR)];
-  if (tabs) frontParts.push(slab(my(band(RIDGE_W)), RIDGE_H, tR)); // tongue on the front's rim
+  if (tabs) {
+    frontParts.push(slab(my(band(RIDGE_W)), RIDGE_H, tR)); // tongue on the front's rim
+    frontParts.push(slab(my(tabs.key), tR, tR)); // key under the lip: as deep as the bottom half's rim
+  }
   out.blank = ctx.keep(M.union(frontParts));
   if (!thin.isEmpty()) out.thin = slab(my(thin), t + 0.3);
   const formedFrontMold = form(out.blank, hFront);
@@ -584,7 +609,10 @@ function buildBox(ctx: Ctx, d: Design, mode: Pattern['mode'], out: Partial<Recor
   let plug = ctx.keep(M.union([body, plate]));
 
   let ring = slab(ctx.keep(ctx.keep(blockOutline.subtract(ctx.keep(O.offset(t + c + 0.6, 'Round')))).subtract(holes)), Tr);
-  if (tabs) ring = ctx.keep(ring.subtract(slab(band(RIDGE_W + 0.6), RIDGE_H + 0.3, -1).translate(0, 0, 0))); // channel underneath for the tongue
+  if (tabs) {
+    ring = ctx.keep(ring.subtract(slab(band(RIDGE_W + 0.6), RIDGE_H + 0.3, -1))); // channel underneath for the tongue
+    ring = ctx.keep(ring.subtract(slab(ctx.keep(tabs.key.offset(0.6, 'Miter')), Tr + 2, -1))); // hole for the lip's key
+  }
 
   const mirror = (m: Manifold) => ctx.keep(m.mirror([0, 1, 0]));
   const printPlug = (m: Manifold) => onBed(ctx, ctx.keep(m.rotate(180, 0, 0)));

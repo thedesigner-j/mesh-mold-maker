@@ -116,15 +116,31 @@ for (const [name, pattern, over] of cases) {
     console.log(`  ${a} ∩ ${b}: ${v.toFixed(2)} mm³`);
     if (v > 0.5) fail(`${name}: ${a} overlaps ${b} by ${v.toFixed(1)} mm³`);
   }
-  // gift box: no peg left on the bottom blank, and the top half's lip overhangs the bottom on the clasp side
+  // gift box: nothing on the bottom blank above its rim; the top half's lip overhangs the bottom's catch tab,
+  // and the key under the lip stands a full rim thickness proud (so it fills the notch, flush with the outside)
   const bb = res.info.dims.blankBack;
   if (bb && bb[2] > s.rimThickness + 0.01) fail(`${name}: bottom blank is ${bb[2].toFixed(2)} mm tall, more than its rim`);
   const TF = solid('blank'), TB = solid('blankBack');
   if (TF && TB) {
-    const z = 0.3; // below the groove: the blanks differ only by the lip and the notch
-    const extra = TF.slice(z).area() - TB.slice(z).area(); // lip on top half + scallop cut from bottom half
-    console.log(`  lip + notch area: ${extra.toFixed(0)} mm²`);
-    if (extra < 60) fail(`${name}: no thumb lip (${extra.toFixed(0)} mm²)`);
+    const z = 0.3; // below the groove: the blanks differ only by the lip vs the catch tab and its notch
+    const extra = TF.slice(z).area() - TB.slice(z).area();
+    console.log(`  lip − catch tab area: ${extra.toFixed(0)} mm²`);
+    if (extra < 40) fail(`${name}: the lip doesn't overhang the catch tab (${extra.toFixed(0)} mm²)`);
+    const tR = s.rimThickness;
+    const keyArea = TF.slice(tR + 0.8 + 0.2).area(); // above the 0.8 mm tongue only the key remains
+    console.log(`  key area: ${keyArea.toFixed(1)} mm², front blank ${TF.boundingBox().max[2].toFixed(2)} mm tall`);
+    if (keyArea < 8) fail(`${name}: no key under the lip (${keyArea.toFixed(1)} mm²)`);
+    if (TF.boundingBox().max[2] < 2 * tR - 0.01) fail(`${name}: key is shorter than the bottom rim`);
+    // closed: below the tongue, only the key reaches into the bottom half's rim, sitting in its notch
+    // (the formed ∩ formedBack check above makes sure it doesn't hit anything)
+    const FF = solid('formed'), FB = solid('formedBack');
+    if (FF && FB) {
+      const zk = -(0.8 + 0.4);
+      const inNotch = FF.slice(zk).area();
+      console.log(`  closed: key ${inNotch.toFixed(1)} mm² at z ${zk.toFixed(1)}, key bottom z ${FF.boundingBox().min[2].toFixed(2)} (bottom rim face −${tR})`);
+      if (Math.abs(inNotch - keyArea) > 1.5) fail(`${name}: key doesn't reach down into the notch`);
+      if (Math.abs(FF.boundingBox().min[2] + tR) > 0.05) fail(`${name}: key isn't flush with the bottom half's rim`);
+    }
   }
   if (res.warnings.length) console.log('  warnings:', res.warnings);
 }
