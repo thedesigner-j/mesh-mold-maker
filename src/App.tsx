@@ -109,6 +109,8 @@ export default function App() {
       const natural = svg.mmPerUnit ? box * svg.mmPerUnit : 150;
       setLoaded({ name: file.name.replace(/\.svg$/i, ''), svg });
       setPopt((p) => ({ ...p, mode, layout: 'full', widthMm: r1(natural) }));
+      // The dome is always round; an imported design keeps its own outline on the pillow.
+      setSettings((p) => (p.shape === 'dome' ? { ...p, shape: 'pillow' } : p));
       setView('formed');
     } catch (e) {
       setImportError(e instanceof Error ? e.message : String(e));
@@ -221,6 +223,9 @@ export default function App() {
                 <>
                   <Num label="Base diameter" unit="mm" value={s.baseDiameter} min={20} max={400} step={1} onChange={(v) => setSettings((p) => ({ ...p, baseDiameter: v, domeHeight: Math.min(p.domeHeight, v / 2) }))} slider />
                   <Num label="Dome height" unit="mm" value={s.domeHeight} min={2} max={a} step={0.5} onChange={(v) => set('domeHeight', v)} slider />
+                  {popt.layout === 'full' && (aspect < 0.9 || aspect > 1.1) && (
+                    <p className="warn">The dome is always round, so your {r1(designW)} × {r1(designH)} mm design is cut to a circle. To keep its shape, pick Pillow, Curved panel, Full wrap or Flat.</p>
+                  )}
                   <p className="hint">The design is cut to the circle. Up to {a.toFixed(0)} mm tall (a hemisphere).</p>
                   {popt.layout === 'full' && Math.abs(designW - s.baseDiameter) > 1 && (
                     <button className="link" onClick={() => setPopt({ ...popt, widthMm: s.baseDiameter })}>Fit design width to the dome ({s.baseDiameter} mm)</button>
@@ -374,7 +379,7 @@ const icon = (d: ReactNode) => (
 );
 
 const SHAPES: { id: ShapeId; label: string; hint: string; icon: ReactNode }[] = [
-  { id: 'dome', label: 'Dome', hint: 'round cap', icon: icon(<><path d="M6 26 Q24 -2 42 26" /><path d="M3 26h42" /></>) },
+  { id: 'dome', label: 'Dome', hint: 'round, trims to a circle', icon: icon(<><path d="M6 26 Q24 -2 42 26" /><path d="M3 26h42" /></>) },
   { id: 'pillow', label: 'Pillow', hint: 'soft bump', icon: icon(<><path d="M4 26 C10 26 12 10 24 10 C36 10 38 26 44 26" /><path d="M3 26h42" /></>) },
   { id: 'bend', label: 'Curved panel', hint: 'bends, no stretch', icon: icon(<><path d="M6 24 A22 22 0 0 1 42 24" /><path d="M10 24 A18 18 0 0 1 38 24" opacity="0.4" /></>) },
   { id: 'wrap', label: 'Full wrap', hint: 'ring / lantern', icon: icon(<><ellipse cx="24" cy="8" rx="12" ry="4" /><path d="M12 8v16M36 8v16" /><path d="M12 24a12 4 0 0 0 24 0" /></>) },
