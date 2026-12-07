@@ -129,6 +129,33 @@ for (const [name, pattern, over] of cases) {
   if (res.warnings.length) console.log('  warnings:', res.warnings);
 }
 
+// Puffy surface smoothness: no sharp creases where two sides meet (the gift box walls and molds).
+// Measures the biggest change in slope between neighbouring 0.25 mm steps, away from the very bottom of the wall.
+{
+  const { PuffField } = await import('../src/geometry/field.ts');
+  const heartPts: Vec2[] = [];
+  for (let i = 159; i >= 0; i--) { const a = (i / 160) * 2 * Math.PI; heartPts.push([64 * Math.sin(a) ** 3, 4 * (13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a))]); }
+  const star: Vec2[] = [];
+  for (let i = 0; i < 10; i++) { const r = i % 2 ? 18 : 45, a = (i * Math.PI) / 5; star.push([r * Math.cos(a), r * Math.sin(a)]); }
+  const outlines: [string, Vec2[]][] = [['heart', heartPts], ['square', [[-30, -30], [30, -30], [30, 30], [-30, 30]]], ['triangle', [[-40, -20], [40, -20], [0, 40]]], ['star', star]];
+  for (const [name, pts] of outlines) {
+    let Hd = 25, reach = 1.25 * Hd, f = new PuffField([pts], Hd, reach);
+    if (f.maxInset < reach * 0.999) { Hd = Math.min(Hd, f.maxInset * 1.3); reach = f.maxInset; f = new PuffField([pts], Hd, reach); }
+    const h = 0.25, ok = (v: number) => v > 4;
+    let worst = 0, edge = 0;
+    for (let a = -70; a <= 70; a += 0.7) for (let b = -70; b <= 70; b += h) {
+      for (const [x, y, dx, dy] of [[b, a, h, 0], [a, b, 0, h]]) {
+        const p = f.height(x - dx, y - dy), c = f.height(x, y), n = f.height(x + dx, y + dy);
+        if (ok(p) && ok(c) && ok(n)) worst = Math.max(worst, Math.abs(n - 2 * c + p) / h);
+      }
+    }
+    for (let i = 0; i < pts.length; i++) { const A = pts[i], B = pts[(i + 1) % pts.length]; for (let t = 0; t < 1; t += 0.05) edge = Math.max(edge, f.height(A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t)); }
+    console.log(`puff surface ${name}: worst crease ${worst.toFixed(2)}, height at outline ${edge.toFixed(2)} mm`);
+    if (worst > 0.8) fail(`puff surface ${name} has a sharp crease (${worst.toFixed(2)})`);
+    if (edge > 0.05) fail(`puff surface ${name} lifts off its outline (${edge.toFixed(2)} mm)`);
+  }
+}
+
 // STL + zip round trip
 {
   const { toBinaryStl } = await import('../src/export/stl.ts');

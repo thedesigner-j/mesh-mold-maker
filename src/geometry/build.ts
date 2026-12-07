@@ -572,7 +572,7 @@ function buildBox(ctx: Ctx, d: Design, mode: Pattern['mode'], out: Partial<Recor
   const holes = pinHoles(ctx, pinXY);
 
   const Op = ctx.keep(O.offset(t + c, 'Round'));
-  const fieldP = new PuffField(Op.toPolygons() as Vec2[][], H + c, reach + t + c);
+  const fieldP = new PuffField(Op.toPolygons() as Vec2[][], H + c, reach + t + c, field.smooth); // same rounding as the part
   const zb = -(H + c + s.moldFloor);
   const block = ctx.keep(ctx.keep(blockOutline.extrude(tR - 0.1 - zb)).translate(0, 0, zb));
   const recessCut = slab(recess, tR + 1);
