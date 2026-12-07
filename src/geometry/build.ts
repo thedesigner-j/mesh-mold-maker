@@ -388,19 +388,21 @@ function buildDome(ctx: Ctx, d: Design, mode: Pattern['mode'], out: Partial<Reco
 
 const HINGE_HOLE_R = 1.6;
 const LIP_W = 16; // thumb lip width along the edge
-const LIP_OUT = 8; // how far the lip sticks out past the rim
+const LIP_OUT = 9; // how far the lip sticks out past the rim
 const CATCH_OUT = 3.5; // how far the bottom half's catch tab sticks out past the rim (the lip overhangs it for the thumb)
 const CATCH_W = 12; // catch tab width
-const KEY_W = 5; // key on the lip, and the notch it drops into
-const KEY_D = 2.2; // how far the notch reaches into the catch tab
+const SNAP_W = 10; // snap flange width
+const SNAP_T = 1.2; // snap flange thickness
+const BARB = 0.5; // how far the wedge reaches under the catch tab
+const BARB_H = 1.2; // height of the wedge's ramp
 
 interface Tabs {
   hinges: Vec2[]; // hole centres
   hingeShape: CrossSection;
   lip: CrossSection; // top half only: overhangs the bottom half where the box opens
   catchTab: CrossSection; // bottom half only: a shorter tab under the lip
-  notch: CrossSection; // cut into the outer edge of the catch tab
-  key: CrossSection; // under the lip; drops into the notch, flush with the bottom half's outside face
+  flange: CrossSection; // top half only: hangs from the lip just past the catch tab's edge
+  barb: CrossSection; // top half only: footprint of the wedge on the flange that clicks under the catch tab
   dir: Vec2; // outward direction of the hinge side
 }
 
@@ -458,9 +460,9 @@ function placeTabs(ctx: Ctx, polys: Vec2[][], field: PuffField, side: Settings['
   const at = (c: Vec2, k: number) => ctx.circle(r, 24, c[0] + perp[0] * k, c[1] + perp[1] * k);
   const base: Vec2 = [P[0] - n[0] * 1.5, P[1] - n[1] * 1.5];
   const lip = ctx.keep(ctx.CS.hull([at(base, hw), at(base, -hw), at(end, hw), at(end, -hw)]));
-  // Catch: the bottom half has a shorter tab under the lip with a notch in its outer edge; a key under the
-  // lip drops into the notch and sits flush with its outside, so the halves can't slide or twist apart.
-  // The lip reaches past the catch tab, leaving room for a thumb to push it open.
+  // Snap: the bottom half has a shorter catch tab under the lip. A flange hangs from the lip just past the
+  // tab's edge, and a small wedge on it clicks under the tab when the box is pressed shut.
+  // The lip reaches past the flange, leaving room for a thumb to push it open.
   const tip: Vec2 = [end[0] + n[0] * r, end[1] + n[1] * r];
   const catchEnd: Vec2 = [tip[0] - n[0] * (LIP_OUT - CATCH_OUT), tip[1] - n[1] * (LIP_OUT - CATCH_OUT)];
   const rc = 2, chw = CATCH_W / 2 - rc;
@@ -476,9 +478,9 @@ function placeTabs(ctx: Ctx, polys: Vec2[][], field: PuffField, side: Settings['
       [b[0] - perp[0] * h, b[1] - perp[1] * h], [a[0] - perp[0] * h, a[1] - perp[1] * h],
     ]], 'NonZero'));
   };
-  const notch = box(KEY_W + 2 * fit, KEY_D + fit, -1);
-  const key = box(KEY_W, KEY_D, 0);
-  return { hinges: hinges.map((h) => h.q), hingeShape: ctx.keep(ctx.CS.union(hinges.map((h) => h.shape))), lip, catchTab, notch, key, dir };
+  const flange = box(SNAP_W, -fit, -(fit + SNAP_T));
+  const barb = box(SNAP_W, BARB, -(fit + SNAP_T));
+  return { hinges: hinges.map((h) => h.q), hingeShape: ctx.keep(ctx.CS.union(hinges.map((h) => h.shape))), lip, catchTab, flange, barb, dir };
 }
 
 /** Split rings that join the hinge holes of the two halves. */
@@ -508,6 +510,7 @@ function heightPrism(ctx: Ctx, cs: CrossSection, L: number, bottom: (x: number, 
 
 const RIDGE_W = 1;
 const RIDGE_H = 0.8;
+const SNAP_GAP = 0.1; // vertical play between the wedge's catch face and the bottom half's outside face
 
 function buildBox(ctx: Ctx, d: Design, mode: Pattern['mode'], out: Partial<Record<PartId, Manifold>>): Stats {
   const { s, M } = ctx;
@@ -547,7 +550,7 @@ function buildBox(ctx: Ctx, d: Design, mode: Pattern['mode'], out: Partial<Recor
   const band = (w: number) => ctx.keep(ctx.keep(O.offset(F / 2 + w / 2, 'Round')).subtract(ctx.keep(O.offset(F / 2 - w / 2, 'Round'))));
   const hingeHoles = circles(tabs?.hinges ?? [], HINGE_HOLE_R);
   const rimFront = tabs ? ctx.keep(rim.subtract(hingeHoles)) : rim;
-  const rimBack = tabs ? ctx.keep(ctx.keep(ctx.keep(ctx.keep(withHinges.add(tabs.catchTab)).subtract(inner)).subtract(hingeHoles)).subtract(tabs.notch)) : null;
+  const rimBack = tabs ? ctx.keep(ctx.keep(ctx.keep(ctx.keep(withHinges.add(tabs.catchTab)).subtract(inner)).subtract(hingeHoles))) : null;
 
   // Each blank is modelled as it prints and as it sits in its mold: outside face on the bed (z = 0),
   // mesh z ∈ [0, t], rim z ∈ [0, tR], inside face up. The back half's mold coordinates match the closed
@@ -565,7 +568,11 @@ function buildBox(ctx: Ctx, d: Design, mode: Pattern['mode'], out: Partial<Recor
   const frontParts = [slab(my(mat), t), slab(my(rimFront), tR)];
   if (tabs) {
     frontParts.push(slab(my(band(RIDGE_W)), RIDGE_H, tR)); // tongue on the front's rim
-    frontParts.push(slab(my(tabs.key), tR, tR)); // key under the lip: as deep as the bottom half's rim
+    // snap flange under the lip, reaching just past the bottom half's rim; the wedge's flat top catches
+    // under the catch tab and its ramp pushes the flange aside as the box closes
+    const zc = 2 * tR + SNAP_GAP; // (print coords) just beyond the bottom half's outside face
+    frontParts.push(slab(my(tabs.flange), zc + BARB_H - tR, tR));
+    frontParts.push(ctx.keep(M.hull([slab(my(tabs.barb), 0.02, zc), slab(my(tabs.flange), 0.02, zc + BARB_H - 0.02)])));
   }
   out.blank = ctx.keep(M.union(frontParts));
   if (!thin.isEmpty()) out.thin = slab(my(thin), t + 0.3);
@@ -611,7 +618,7 @@ function buildBox(ctx: Ctx, d: Design, mode: Pattern['mode'], out: Partial<Recor
   let ring = slab(ctx.keep(ctx.keep(blockOutline.subtract(ctx.keep(O.offset(t + c + 0.6, 'Round')))).subtract(holes)), Tr);
   if (tabs) {
     ring = ctx.keep(ring.subtract(slab(band(RIDGE_W + 0.6), RIDGE_H + 0.3, -1))); // channel underneath for the tongue
-    ring = ctx.keep(ring.subtract(slab(ctx.keep(tabs.key.offset(0.6, 'Miter')), Tr + 2, -1))); // hole for the lip's key
+    ring = ctx.keep(ring.subtract(slab(ctx.keep(tabs.barb.offset(0.6, 'Miter')), Tr + 2, -1))); // hole for the lip's snap flange
   }
 
   const mirror = (m: Manifold) => ctx.keep(m.mirror([0, 1, 0]));

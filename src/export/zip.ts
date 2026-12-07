@@ -76,22 +76,22 @@ function formingGuide(s: Settings, info: BuildInfo, name: string, parts: PartMes
   4. Press the plug straight down until it bottoms out. Hold 30–60 s while it cools.
   5. Lift the plug and ring, pop out the piece, and trim the rim if you don't need it.`,
     box: has('blankBack')
-      ? `  BOTTOM HALF (back_mesh-blank: groove, catch tab with a notch)
+      ? `  BOTTOM HALF (back_mesh-blank: groove, catch tab)
   1. Set the blank in the cavity's recess, groove side up (as it printed); the hinge tabs drop into their notches.
   2. Put the clamp ring on over the pins and hold it down.
   3. ${heat}
   4. Press the plug straight down until its plate sits on the ring. Hold 30–60 s while it cools.
   5. Lift the plug and ring and pop the half out.
 
-  TOP HALF (front_mesh-blank: tongue, thumb lip with a key underneath)
+  TOP HALF (front_mesh-blank: tongue, thumb lip with a snap wedge)
   6. Form it the same way, tongue side up (as it printed)${has('cavity2') ? ', in the front mold set' : ' in the same mold (turn it around if it doesn\'t drop in)'}.
-     The clamp ring's underside has a channel for the tongue and a hole the lip's key pokes through.
+     The clamp ring's underside has a channel for the tongue and a slot the lip's snap wedge pokes through.
 
   PUT THE BOX TOGETHER
-  7. Fill it, close the halves rim to rim: the key under the lip drops into the notch in the catch tab.
-     Press the tongue into the groove all the way round.
+  7. Fill it, close the halves rim to rim and press the tongue into the groove all the way round.
+     Press the lip down until the wedge under it clicks under the catch tab.
   8. Thread a hinge ring through each pair of hinge holes (twist the split open a little). A jump ring, small zip tie or ribbon works too.
-  9. To open, put your thumb under the end of the lip, where it reaches past the catch tab, and push up.
+  9. To open, put your thumb under the end of the lip and push up: the wedge slides off the catch tab.
      Tight or loose? Reprint with a little more or less Clearance.`
       : `  1. Set the blank in the cavity's recess, the way it printed (bed side down).
   2. Put the clamp ring on over the pins and hold it down.
