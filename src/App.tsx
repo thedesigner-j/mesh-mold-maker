@@ -241,7 +241,7 @@ export default function App() {
                   )}
                   <p className="hint">
                     The mesh puffs out following your outline ({r1(designW)} × {r1(designH)} mm), with a thin rim around it.
-                    {s.boxHalves === 2 ? ' Two halves close rim to rim: hinge rings on one side, a snap peg on the other. Use the Open view to see it swing.' : ''}
+                    {s.boxHalves === 2 ? " Two halves close rim to rim: a tongue on the top half's rim locks into a groove on the bottom's, with hinge rings on one side and a snap peg on the other. Use the Open view to see it swing." : ''}
                   </p>
                 </>
               )}
@@ -276,6 +276,8 @@ export default function App() {
               <h2>Print &amp; fit</h2>
               <Num label="Mesh thickness" unit="mm" value={s.meshThickness} min={0.4} max={4} step={0.1} onChange={(v) => set('meshThickness', v)} />
               <Num label="Minimum strand width" unit="mm" value={s.minStrand} min={0.4} max={5} step={0.1} onChange={(v) => set('minStrand', v)} />
+              <Num label="Line weight" unit="mm" value={s.strandAdjust} min={-0.6} max={1.5} step={0.05} onChange={(v) => set('strandAdjust', v)} slider />
+              <p className="hint">Makes every strand thinner (−) or thicker (+) than drawn. The minimum width below still applies.</p>
               <Seg label="Thinner strands" value={s.autoThicken ? 'on' : 'off'} onChange={(v) => set('autoThicken', v === 'on')} options={[['on', 'Thicken to minimum'], ['off', 'Leave as drawn']]} />
               <Num label="Solid edge" unit="mm" value={s.edgeBorder} min={0} max={10} step={0.5} onChange={(v) => set('edgeBorder', v)} />
               <Num label="Clearance" unit="mm" value={s.clearance} min={0} max={1} step={0.05} onChange={(v) => set('clearance', v)} />
@@ -283,7 +285,11 @@ export default function App() {
                 <Num label="Clamp rim width" unit="mm" value={s.flangeWidth} min={6} max={40} step={1} onChange={(v) => set('flangeWidth', v)} />
               )}
               {s.shape === 'box' && (
-                <Num label="Rim width" unit="mm" value={s.boxRim} min={3} max={12} step={0.5} onChange={(v) => set('boxRim', v)} />
+                <>
+                  <Num label="Rim width" unit="mm" value={s.boxRim} min={3} max={12} step={0.5} onChange={(v) => set('boxRim', v)} />
+                  <Num label="Rim thickness" unit="mm" value={s.rimThickness} min={1} max={4} step={0.1} onChange={(v) => set('rimThickness', v)} />
+                  {s.boxHalves === 2 && <p className="hint">The top half's rim has a raised tongue that snaps into a groove in the bottom half's rim. Keep the rim at least 1.5 mm thick for a full-depth groove.</p>}
+                </>
               )}
               {s.shape !== 'flat' && <Seg label="Mold material" value={s.material} onChange={(v) => set('material', v)} options={[['PLA', 'PLA'], ['TPU', 'TPU cavity']]} />}
               <Num label="Printer bed size" unit="mm" value={s.bedSize} min={100} max={600} step={1} onChange={(v) => set('bedSize', v)} />
@@ -376,7 +382,7 @@ function designBoxWidth(svg: ParsedSvg) {
 const CAPTIONS: Record<ViewId, string> = {
   formed: 'The finished piece after forming.',
   open: 'The box swung open on its hinge.',
-  blank: 'The flat mesh you print (gift box: front left, back with the snap peg right). Red marks strands still thinner than the minimum.',
+  blank: 'The flat mesh you print, as it sits on the bed (gift box: top half with its tongue on the left, bottom half with the groove and snap peg on the right). Red marks strands still thinner than the minimum.',
   assembly: 'The mold set, exploded in the order you use it.',
   cavity: 'Shown as it sits on the print bed.',
   plug: 'Shown as it sits on the print bed.',

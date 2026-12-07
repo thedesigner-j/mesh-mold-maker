@@ -104,6 +104,18 @@ for (const [name, pattern, over] of cases) {
     if (!['formed', 'formedBack', 'open', 'inMold', 'thin'].includes(p.id) && Math.abs(zmin) > 0.01) fail(`${name}: ${p.id} not on the bed (zmin ${zmin})`);
     m.delete();
   }
+  // gift box: the halves must not run into each other, closed or open
+  const solid = (id: string) => {
+    const p = res.parts.find((q) => q.id === id);
+    return p && new wasm.Manifold(new wasm.Mesh({ numProp: 3, vertProperties: p.positions, triVerts: p.indices }));
+  };
+  for (const [a, b] of [['formed', 'formedBack'], ['open', 'formedBack']]) {
+    const A = solid(a), B = solid(b);
+    if (!A || !B) continue;
+    const v = A.intersect(B).volume();
+    console.log(`  ${a} ∩ ${b}: ${v.toFixed(2)} mm³`);
+    if (v > 0.5) fail(`${name}: ${a} overlaps ${b} by ${v.toFixed(1)} mm³`);
+  }
   if (res.warnings.length) console.log('  warnings:', res.warnings);
 }
 

@@ -76,21 +76,22 @@ function formingGuide(s: Settings, info: BuildInfo, name: string, parts: PartMes
   4. Press the plug straight down until it bottoms out. Hold 30–60 s while it cools.
   5. Lift the plug and ring, pop out the piece, and trim the rim if you don't need it.`,
     box: has('blankBack')
-      ? `  BACK HALF (the blank with the peg)
-  1. Set the back blank in the cavity's recess, peg side up; the tabs drop into their notches.
+      ? `  BOTTOM HALF (back_mesh-blank: groove and snap peg)
+  1. Set the blank in the cavity's recess, peg side up (as it printed); the tabs drop into their notches.
   2. Put the clamp ring on over the pins (the peg pokes up through its notch) and hold it down.
   3. ${heat}
   4. Press the plug straight down until its plate sits on the ring. Hold 30–60 s while it cools.
   5. Lift the plug and ring and pop the half out.
 
-  FRONT HALF (the blank with the clasp hole)
-  6. Turn the front blank over, so the side that printed on the bed faces up, and form it the same way${has('cavity2') ? ' in the front mold set' : ' in the same mold (turn it around if it doesn\'t drop in)'}.
+  TOP HALF (front_mesh-blank: tongue and clasp hole)
+  6. Form it the same way, tongue side up (as it printed)${has('cavity2') ? ', in the front mold set' : ' in the same mold (turn it around if it doesn\'t drop in)'}.
+     The clamp ring's underside has a channel for the tongue.
 
   PUT THE BOX TOGETHER
-  7. Fill it, close the halves rim to rim and line up the tabs.
+  7. Fill it, close the halves rim to rim and press the tongue into the groove all the way round.
   8. Thread a hinge ring through each pair of hinge holes (twist the split open a little). A jump ring, small zip tie or ribbon works too.
   9. Press the peg through the clasp hole until it snaps. Squeeze the split head to open the box.`
-      : `  1. Turn the blank over, so the side that printed on the bed faces up, and set it in the cavity's recess.
+      : `  1. Set the blank in the cavity's recess, the way it printed (bed side down).
   2. Put the clamp ring on over the pins and hold it down.
   3. ${heat}
   4. Press the plug straight down until its plate sits on the ring. Hold 30–60 s while it cools.
@@ -113,7 +114,7 @@ Shape: ${SHAPE_NAME[s.shape]}${info.notes.length ? ` — ${info.notes.join('; ')
 
 PARTS TO PRINT (all already oriented for the bed)
 ${files}
-  Mesh blank: ${s.meshThickness} mm thick, in the material you will form (PLA is easiest).
+  Mesh blank: ${s.meshThickness} mm thick${s.shape === 'box' ? `, rim ${s.rimThickness} mm` : ''}, in the material you will form (PLA is easiest).
 ${s.shape === 'flat' ? '' : `  Molds: 3–4 walls and 25%+ infill so they hold their shape under heat.${s.material === 'TPU' ? ' Cavity in TPU.' : ''}
   Clearance between plug, mesh and mold: ${s.clearance} mm.
 `}

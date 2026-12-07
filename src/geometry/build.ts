@@ -120,6 +120,13 @@ function rotateDesign(ctx: Ctx, d: Design): Design {
 /** Design material inside a forming region, plus a solid border just inside its edge. */
 function materialIn(ctx: Ctx, d: Design, region: CrossSection, mode: Pattern['mode']): CrossSection {
   let m = ctx.keep(d.material.intersect(region));
+  const adj = ctx.s.strandAdjust;
+  if (Math.abs(adj) > 1e-3) {
+    // grow or shrink every strand evenly; never past the outline
+    const before = m.area();
+    m = ctx.keep(ctx.keep(m.offset(adj / 2, 'Round')).intersect(region));
+    ctx.notes.push(`Strands ${adj > 0 ? 'widened' : 'narrowed'} by ${Math.abs(adj)} mm; solid area ${m.area() >= before ? '+' : ''}${(((m.area() - before) / Math.max(before, 1e-9)) * 100).toFixed(0)}%`);
+  }
   if (ctx.s.autoThicken) m = thicken(ctx, m, region);
   const border = Math.max(ctx.s.edgeBorder, mode === 'solid' ? 0 : ctx.s.minStrand);
   if (border > 0) m = ctx.keep(m.add(ctx.keep(region.subtract(ctx.keep(region.offset(-border, 'Round'))))));
@@ -198,9 +205,9 @@ function pinHoles(ctx: Ctx, xy: Vec2[]): CrossSection {
   return ctx.keep(ctx.CS.union(xy.map(([x, y]) => ctx.circle(r, 32, x, y))));
 }
 
-function pinPosts(ctx: Ctx, xy: Vec2[]): Manifold[] {
+function pinPosts(ctx: Ctx, xy: Vec2[], blankT = ctx.s.meshThickness): Manifold[] {
   const r = ctx.s.pinDiameter / 2;
-  const h = ctx.s.meshThickness + ctx.s.ringThickness - 0.5;
+  const h = blankT + ctx.s.ringThickness - 0.5;
   return xy.map(([x, y]) => ctx.keep(ctx.M.cylinder(h, r, r, 32).translate(x, y, 0)));
 }
 
@@ -474,9 +481,13 @@ function heightPrism(ctx: Ctx, cs: CrossSection, L: number, bottom: (x: number, 
   }));
 }
 
+const RIDGE_W = 1;
+const RIDGE_H = 0.8;
+
 function buildBox(ctx: Ctx, d: Design, mode: Pattern['mode'], out: Partial<Record<PartId, Manifold>>): Stats {
   const { s, M } = ctx;
   const t = s.meshThickness, c = s.clearance, F = Math.max(2, s.boxRim);
+  const tR = Math.max(t, s.rimThickness);
   const O = d.outline;
   const polys = O.toPolygons() as Vec2[][];
   const two = s.boxHalves === 2;
@@ -494,48 +505,60 @@ function buildBox(ctx: Ctx, d: Design, mode: Pattern['mode'], out: Partial<Recor
     reach = Math.max(0.5, field.maxInset);
     field = new PuffField(polys, H, reach);
   }
-  ctx.notes.push(two ? `Each half ${H.toFixed(1)} mm deep; closed box about ${(2 * H + 2 * t).toFixed(0)} mm thick` : `${H.toFixed(1)} mm deep`);
+  ctx.notes.push(two ? `Each half ${H.toFixed(1)} mm deep; closed box about ${(2 * H + 2 * tR).toFixed(0)} mm thick` : `${H.toFixed(1)} mm deep`);
 
-  // Blank silhouette: outline + thin rim (+ hinge and clasp tabs)
+  // 2D, in the closed box's coordinates (as seen from the front): outline + thin rim (+ hinge and clasp tabs)
   const tabs = two ? placeTabs(ctx, polys, field, s.hingeSide, F) : null;
   const rimOuter = ctx.keep(O.offset(F, 'Round'));
   const S = tabs ? ctx.keep(rimOuter.add(tabs.shape)) : rimOuter;
   const rim = ctx.keep(S.subtract(ctx.keep(O.offset(-0.05, 'Miter', 2))));
-
   const mat = materialIn(ctx, d, O, mode);
   const thin = checkStrands(ctx, mat);
-  const base2D = ctx.keep(rim.add(mat));
-  checkIslands(ctx, base2D, 'the rim');
+  checkIslands(ctx, ctx.keep(rim.add(mat)), 'the rim');
   const circles = (pts: Vec2[], r: number) => (pts.length ? ctx.keep(ctx.CS.union(pts.map(([x, y]) => ctx.circle(r, 32, x, y)))) : ctx.empty());
+  const band = (w: number) => ctx.keep(ctx.keep(O.offset(F / 2 + w / 2, 'Round')).subtract(ctx.keep(O.offset(F / 2 - w / 2, 'Round'))));
   const hingeHoles = circles(tabs?.hinges ?? [], HINGE_HOLE_R);
-  const front2D = tabs ? ctx.keep(ctx.keep(base2D.subtract(hingeHoles)).subtract(circles([tabs.clasp], CLASP_HOLE_R))) : base2D;
-  const back2D = tabs ? ctx.keep(base2D.subtract(hingeHoles)) : null;
-  const peg = tabs ? pegAt(ctx, tabs.clasp, t) : null;
+  const rimFront = tabs ? ctx.keep(ctx.keep(rim.subtract(hingeHoles)).subtract(circles([tabs.clasp], CLASP_HOLE_R))) : rim;
+  const rimBack = tabs ? ctx.keep(rim.subtract(hingeHoles)) : null;
 
-  out.blank = ctx.keep(front2D.extrude(t));
-  if (back2D && peg) out.blankBack = ctx.keep(M.union([ctx.keep(back2D.extrude(t)), ctx.keep(peg.translate(0, 0, t))]));
-  if (!thin.isEmpty()) out.thin = ctx.keep(thin.extrude(t + 0.3));
-
-  // Formed halves in the closed position: front bulges up from z = 0, back bulges down.
+  // Each blank is modelled as it prints and as it sits in its mold: outside face on the bed (z = 0),
+  // mesh z ∈ [0, t], rim z ∈ [0, tR], inside face up. The back half's mold coordinates match the closed
+  // box; the front half's are mirrored in Y (it is the back half turned over).
+  const my = (cs: CrossSection) => ctx.keep(cs.mirror([0, 1]));
+  const slab = (cs: CrossSection, h: number, z = 0) => ctx.keep(ctx.keep(cs.extrude(h)).translate(0, 0, z));
   const L = Math.max(0.8, Math.min(2.5, Math.min(d.w, d.h) / 45));
-  const hgt = (x: number, y: number) => field.height(x, y);
-  out.formed = ctx.keep(ctx.keep(out.blank.refineToLength(L)).warp((v) => {
-    v[2] += hgt(v[0], v[1]);
-  }));
-  if (back2D && peg && tabs) {
-    const back = ctx.keep(ctx.keep(ctx.keep(back2D.extrude(t)).translate(0, 0, -t)).refineToLength(L)).warp((v) => {
-      v[2] -= hgt(v[0], v[1]);
-    });
-    out.formedBack = ctx.keep(M.union([ctx.keep(back), peg]));
-    // front swung open on the hinge line
-    const q: Vec2 = [tabs.hinges.reduce((a, h) => a + h[0], 0) / tabs.hinges.length, tabs.hinges.reduce((a, h) => a + h[1], 0) / tabs.hinges.length];
-    const a = 115;
+  const hBack = (x: number, y: number) => field.height(x, y);
+  const hFront = (x: number, y: number) => field.height(x, -y);
+  const form = (m: Manifold, h: (x: number, y: number) => number) =>
+    ctx.keep(ctx.keep(m.refineToLength(L)).warp((v) => {
+      v[2] -= h(v[0], v[1]);
+    }));
+
+  const frontParts = [slab(my(mat), t), slab(my(rimFront), tR)];
+  if (tabs) frontParts.push(slab(my(band(RIDGE_W)), RIDGE_H, tR)); // tongue on the front's rim
+  out.blank = ctx.keep(M.union(frontParts));
+  if (!thin.isEmpty()) out.thin = slab(my(thin), t + 0.3);
+  const formedFrontMold = form(out.blank, hFront);
+  // closed position: turn over so it bulges up, inside face (and tongue) at z = 0
+  out.formed = ctx.keep(ctx.keep(formedFrontMold.rotate(180, 0, 0)).translate(0, 0, tR));
+
+  if (tabs && rimBack) {
+    const gw = RIDGE_W + 2 * Math.max(0.15, c), gd = Math.min(RIDGE_H + 0.2, tR - 0.5);
+    if (gd < RIDGE_H) ctx.warnings.push(`The rim is too thin for a full-depth groove; make it at least ${(RIDGE_H + 0.7).toFixed(1)} mm thick.`);
+    const groove = slab(band(gw), gd + 1, tR - gd);
+    const peg = ctx.keep(pegAt(ctx, tabs.clasp, tR).translate(0, 0, tR));
+    out.blankBack = ctx.keep(M.union([slab(mat, t), ctx.keep(slab(rimBack, tR).subtract(groove)), peg]));
+    out.formedBack = ctx.keep(form(out.blankBack, hBack).translate(0, 0, -tR));
+    // swing the front open on the hinge rings, which loop round the tips of the tabs
+    const n = tabs.hinges.length;
+    const q: Vec2 = [tabs.hinges.reduce((a, h) => a + h[0], 0) / n + tabs.dir[0] * 4.9, tabs.hinges.reduce((a, h) => a + h[1], 0) / n + tabs.dir[1] * 4.9];
+    const a = 120;
     const rot: [number, number, number] = tabs.dir[1] < 0 ? [a, 0, 0] : tabs.dir[1] > 0 ? [-a, 0, 0] : tabs.dir[0] < 0 ? [0, -a, 0] : [0, a, 0];
     out.open = ctx.keep(ctx.keep(ctx.keep(out.formed.translate(-q[0], -q[1], 0)).rotate(rot)).translate(q[0], q[1], 0));
-    out.hinge = hingeRings(ctx, tabs.hinges.length);
+    out.hinge = hingeRings(ctx, n);
   }
 
-  // ---- Mold, modelled for the back half (bulging down, peg side up) with the blank at z ∈ [0, t].
+  // ---- Mold, in the back half's coordinates (bulging down, inside face up), blank on z = 0.
   const Tr = s.ringThickness;
   const pinR = s.pinDiameter / 2;
   const recess = ctx.keep(S.offset(c + 0.15, 'Round'));
@@ -546,17 +569,18 @@ function buildBox(ctx: Ctx, d: Design, mode: Pattern['mode'], out: Partial<Recor
   const Op = ctx.keep(O.offset(t + c, 'Round'));
   const fieldP = new PuffField(Op.toPolygons() as Vec2[][], H + c, reach + t + c);
   const zb = -(H + c + s.moldFloor);
-  const block = ctx.keep(ctx.keep(blockOutline.extrude(t - 0.1 - zb)).translate(0, 0, zb));
-  const recessCut = ctx.keep(recess.extrude(t + 1));
+  const block = ctx.keep(ctx.keep(blockOutline.extrude(tR - 0.1 - zb)).translate(0, 0, zb));
+  const recessCut = slab(recess, tR + 1);
   const pocket = heightPrism(ctx, Op, L, (x, y) => -fieldP.height(x, y), Math.min(0.5, t / 2));
-  let cavity = ctx.keep(M.union([ctx.keep(ctx.keep(block.subtract(recessCut)).subtract(pocket)), ...pinPosts(ctx, pinXY)]));
+  let cavity = ctx.keep(M.union([ctx.keep(ctx.keep(block.subtract(recessCut)).subtract(pocket)), ...pinPosts(ctx, pinXY, tR)]));
 
-  const body = heightPrism(ctx, O, L, (x, y) => t - hgt(x, y), t + Tr);
-  const plate = ctx.keep(ctx.keep(ctx.keep(O.offset(t + c + 4.6, 'Round')).extrude(4)).translate(0, 0, t + Tr));
+  const body = heightPrism(ctx, ctx.keep(O.offset(-0.1, 'Round')), L, (x, y) => t - hBack(x, y), tR + Tr);
+  const plate = slab(ctx.keep(O.offset(t + c + 4.6, 'Round')), 4, tR + Tr);
   let plug = ctx.keep(M.union([body, plate]));
 
   const notch = tabs ? circles([tabs.clasp], 3.5) : ctx.empty();
-  let ring = ctx.keep(ctx.keep(ctx.keep(ctx.keep(blockOutline.subtract(ctx.keep(O.offset(t + c + 0.6, 'Round')))).subtract(holes)).subtract(notch)).extrude(Tr));
+  let ring = slab(ctx.keep(ctx.keep(ctx.keep(blockOutline.subtract(ctx.keep(O.offset(t + c + 0.6, 'Round')))).subtract(holes)).subtract(notch)), Tr);
+  if (tabs) ring = ctx.keep(ring.subtract(slab(band(RIDGE_W + 0.6), RIDGE_H + 0.3, -1).translate(0, 0, 0))); // channel underneath for the tongue
 
   const mirror = (m: Manifold) => ctx.keep(m.mirror([0, 1, 0]));
   const printPlug = (m: Manifold) => onBed(ctx, ctx.keep(m.rotate(180, 0, 0)));
@@ -574,11 +598,11 @@ function buildBox(ctx: Ctx, d: Design, mode: Pattern['mode'], out: Partial<Recor
       ctx.notes.push('Outline is not symmetric: the front half has its own (mirrored) mold set');
     }
   } else {
-    // a single piece goes in printed-side down so the design reads correctly from outside
+    // a single piece is the front half: its mold is the mirrored one
     cavity = mirror(cavity);
     plug = mirror(plug);
     ring = mirror(ring);
-    out.inMold = ctx.keep(ctx.keep(out.blank.rotate(180, 0, 0)).translate(0, 0, t));
+    out.inMold = out.blank;
     out.cavity = onBed(ctx, cavity);
     out.plug = printPlug(plug);
     out.ring = ring;

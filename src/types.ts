@@ -42,6 +42,7 @@ export interface Settings {
   boxHalves: 1 | 2; // 2 = a box that opens; 1 = a single puffy piece
   hingeSide: HingeSide;
   boxRim: number; // mm, flat rim around each half (clamped in the mold)
+  rimThickness: number; // mm, rim is thicker than the mesh so it can carry the tongue and groove
 
   // Curved panel: bends like part of a cylinder
   bendAngle: number; // degrees of arc the design wraps through (10–180)
@@ -54,6 +55,7 @@ export interface Settings {
   // Print and fit
   meshThickness: number;
   minStrand: number;
+  strandAdjust: number; // mm added to (or, negative, taken from) every strand's width
   autoThicken: boolean; // widen strands thinner than minStrand up to it
   clearance: number;
   edgeBorder: number; // mm of solid border added just inside the outline
@@ -76,12 +78,14 @@ export const DEFAULT_SETTINGS: Settings = {
   boxHalves: 2,
   hingeSide: 'bottom',
   boxRim: 4,
+  rimThickness: 1.6,
   bendAngle: 90,
   bendAlong: 'width',
   wrapAlong: 'width',
   wrapOverlap: 6,
-  meshThickness: 1,
-  minStrand: 0.8,
+  meshThickness: 0.8,
+  minStrand: 0.5,
+  strandAdjust: 0,
   autoThicken: true,
   clearance: 0.2,
   edgeBorder: 0,
