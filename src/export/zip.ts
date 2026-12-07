@@ -76,21 +76,22 @@ function formingGuide(s: Settings, info: BuildInfo, name: string, parts: PartMes
   4. Press the plug straight down until it bottoms out. Hold 30–60 s while it cools.
   5. Lift the plug and ring, pop out the piece, and trim the rim if you don't need it.`,
     box: has('blankBack')
-      ? `  BOTTOM HALF (back_mesh-blank: groove and snap peg)
-  1. Set the blank in the cavity's recess, peg side up (as it printed); the tabs drop into their notches.
-  2. Put the clamp ring on over the pins (the peg pokes up through its notch) and hold it down.
+      ? `  BOTTOM HALF (back_mesh-blank: groove, notch under the lip)
+  1. Set the blank in the cavity's recess, groove side up (as it printed); the hinge tabs drop into their notches.
+  2. Put the clamp ring on over the pins and hold it down.
   3. ${heat}
   4. Press the plug straight down until its plate sits on the ring. Hold 30–60 s while it cools.
   5. Lift the plug and ring and pop the half out.
 
-  TOP HALF (front_mesh-blank: tongue and clasp hole)
+  TOP HALF (front_mesh-blank: tongue and thumb lip)
   6. Form it the same way, tongue side up (as it printed)${has('cavity2') ? ', in the front mold set' : ' in the same mold (turn it around if it doesn\'t drop in)'}.
      The clamp ring's underside has a channel for the tongue.
 
   PUT THE BOX TOGETHER
   7. Fill it, close the halves rim to rim and press the tongue into the groove all the way round.
   8. Thread a hinge ring through each pair of hinge holes (twist the split open a little). A jump ring, small zip tie or ribbon works too.
-  9. Press the peg through the clasp hole until it snaps. Squeeze the split head to open the box.`
+  9. To open, put your thumb under the lip, above the notch in the bottom rim, and push up.
+     Tight or loose? Reprint with a little more or less Clearance.`
       : `  1. Set the blank in the cavity's recess, the way it printed (bed side down).
   2. Put the clamp ring on over the pins and hold it down.
   3. ${heat}

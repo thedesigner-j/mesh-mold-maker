@@ -241,7 +241,7 @@ export default function App() {
                   )}
                   <p className="hint">
                     The mesh puffs out following your outline ({r1(designW)} × {r1(designH)} mm), with a thin rim around it.
-                    {s.boxHalves === 2 ? " Two halves close rim to rim: a tongue on the top half's rim locks into a groove on the bottom's, with hinge rings on one side and a snap peg on the other. Use the Open view to see it swing." : ''}
+                    {s.boxHalves === 2 ? " Two halves close rim to rim: a tongue on the top half's rim locks into a groove on the bottom's, with hinge rings on one side. Opposite them, the top half has a thumb lip over a notch in the bottom rim: push up there to open. Use the Open view to see it swing." : ''}
                   </p>
                 </>
               )}
@@ -382,7 +382,7 @@ function designBoxWidth(svg: ParsedSvg) {
 const CAPTIONS: Record<ViewId, string> = {
   formed: 'The finished piece after forming.',
   open: 'The box swung open on its hinge.',
-  blank: 'The flat mesh you print, as it sits on the bed (gift box: top half with its tongue on the left, bottom half with the groove and snap peg on the right). Red marks strands still thinner than the minimum.',
+  blank: 'The flat mesh you print, as it sits on the bed (gift box: top half with its tongue on the left, bottom half with the groove on the right; the thumb lip is on the top half). Red marks strands still thinner than the minimum.',
   assembly: 'The mold set, exploded in the order you use it.',
   cavity: 'Shown as it sits on the print bed.',
   plug: 'Shown as it sits on the print bed.',

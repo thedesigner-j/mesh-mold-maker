@@ -116,6 +116,16 @@ for (const [name, pattern, over] of cases) {
     console.log(`  ${a} ∩ ${b}: ${v.toFixed(2)} mm³`);
     if (v > 0.5) fail(`${name}: ${a} overlaps ${b} by ${v.toFixed(1)} mm³`);
   }
+  // gift box: no peg left on the bottom blank, and the top half's lip overhangs the bottom on the clasp side
+  const bb = res.info.dims.blankBack;
+  if (bb && bb[2] > s.rimThickness + 0.01) fail(`${name}: bottom blank is ${bb[2].toFixed(2)} mm tall, more than its rim`);
+  const TF = solid('blank'), TB = solid('blankBack');
+  if (TF && TB) {
+    const z = 0.3; // below the groove: the blanks differ only by the lip and the notch
+    const extra = TF.slice(z).area() - TB.slice(z).area(); // lip on top half + scallop cut from bottom half
+    console.log(`  lip + notch area: ${extra.toFixed(0)} mm²`);
+    if (extra < 60) fail(`${name}: no thumb lip (${extra.toFixed(0)} mm²)`);
+  }
   if (res.warnings.length) console.log('  warnings:', res.warnings);
 }
 
