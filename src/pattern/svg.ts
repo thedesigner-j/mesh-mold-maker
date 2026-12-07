@@ -47,6 +47,8 @@ export function parseSvg(text: string): ParsedSvg {
       const unit = m[2].toLowerCase();
       if (unit in UNIT_MM && unit !== '' && unit !== 'px') mmPerUnit = (parseFloat(m[1]) * UNIT_MM[unit]) / vb.w;
     }
+    // Unitless Illustrator exports use 72 units per inch (its points), so a 360-wide artboard is 127 mm.
+    if (mmPerUnit === null && /Adobe Illustrator/i.test(text)) mmPerUnit = 25.4 / 72;
 
     const rootInv = svg.getScreenCTM()?.inverse();
     const fills: Polygon[][] = [];
@@ -71,14 +73,18 @@ export function parseSvg(text: string): ParsedSvg {
       const contours = elementContours(el, step / Math.max(scale, 1e-9), map);
       if (!contours.length) continue;
 
-      const filled = cs.fill !== 'none' && parseFloat(cs.fillOpacity || '1') > 0 && !['line', 'polyline'].includes(el.tagName);
+      // White / very light fills are "paper", not ink: ignore them.
+      const filled = cs.fill !== 'none' && !isLight(cs.fill) && parseFloat(cs.fillOpacity || '1') > 0 && !['line', 'polyline'].includes(el.tagName);
       const stroked = cs.stroke !== 'none' && parseFloat(cs.strokeWidth || '0') > 0;
 
       if (filled) {
         const closed = contours.filter((c) => c.pts.length >= 3).map((c) => c.pts);
         if (closed.length) {
+          // A plain filled rectangle covering the artboard is a background, not part of the design.
+          // (A border ring has an inner contour too, so it is kept.)
           const b = bbox(closed.flat());
-          if ((b.maxX - b.minX) * (b.maxY - b.minY) > 0.9 * vb.w * vb.h) {
+          const boxArea = (b.maxX - b.minX) * (b.maxY - b.minY);
+          if (closed.length === 1 && boxArea > 0.9 * vb.w * vb.h && Math.abs(polyArea(closed[0])) > 0.8 * boxArea) {
             ignoredBackground++;
           } else {
             fills.push(closed);
@@ -174,6 +180,19 @@ function dropClosingDup(pts: Vec2[]): Vec2[] {
   const a = pts[0], b = pts[pts.length - 1];
   if (pts.length > 2 && Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-9) return pts.slice(0, -1);
   return pts;
+}
+
+function isLight(fill: string): boolean {
+  const m = fill.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);
+  if (!m) return false;
+  const [r, g, b] = [m[1], m[2], m[3]].map(Number);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.85 * 255;
+}
+
+function polyArea(p: Vec2[]): number {
+  let a = 0;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) a += (p[j][0] - p[i][0]) * (p[j][1] + p[i][1]);
+  return a / 2;
 }
 
 export function bbox(pts: Vec2[]) {

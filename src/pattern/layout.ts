@@ -1,28 +1,49 @@
-// Places the parsed SVG in mm on the blank: scale, flip Y, centre, and repeat tiles.
-import type { Pattern, Polygon, Polyline, Vec2 } from '../types';
-import type { ParsedSvg } from './svg';
+// Places the parsed SVG in mm: scale, flip Y, centre, and repeat tiles.
+import type { Pattern, Polygon, Polyline, ReadMode, Vec2 } from '../types';
+import { bbox, type ParsedSvg } from './svg';
 
 export interface PatternOptions {
-  mode: 'holes' | 'strokes';
+  mode: ReadMode;
   layout: 'full' | 'tile';
   grid: 'square' | 'staggered';
-  widthMm: number; // width of the whole layout, or of one tile
+  /** Full layout: width of the design in mm (height follows its proportions). Tile: width of one tile. */
+  widthMm: number;
+  /** Tile layout only: size of the area the tiles fill, mm. */
+  areaW: number;
+  areaH: number;
+}
+
+/** The design's own box in SVG units: its filled shapes (solid mode) or the artboard. */
+export function designBox(svg: ParsedSvg, mode: ReadMode) {
+  if (mode === 'solid' && svg.fills.length) {
+    const b = bbox(svg.fills.flat(2));
+    return { x: b.minX, y: b.minY, w: b.maxX - b.minX, h: b.maxY - b.minY };
+  }
+  return { ...svg.viewBox };
+}
+
+/** Height ÷ width of the design as it will be placed. */
+export function designAspect(svg: ParsedSvg, mode: ReadMode): number {
+  const b = designBox(svg, mode);
+  return b.w > 0 ? b.h / b.w : 1;
 }
 
 export function layoutPattern(svg: ParsedSvg, opt: PatternOptions, coverRadius: number): { pattern: Pattern; truncated: boolean } {
-  const { viewBox: vb } = svg;
-  const k = opt.widthMm / vb.w;
-  const tw = vb.w * k;
-  const th = vb.h * k;
-  const local = (p: Vec2): Vec2 => [(p[0] - vb.x - vb.w / 2) * k, -(p[1] - vb.y - vb.h / 2) * k];
+  const box = opt.layout === 'full' ? designBox(svg, opt.mode) : { ...svg.viewBox };
+  const k = opt.widthMm / box.w;
+  const tw = box.w * k;
+  const th = box.h * k;
+  const local = (p: Vec2): Vec2 => [(p[0] - box.x - box.w / 2) * k, -(p[1] - box.y - box.h / 2) * k];
 
   const offsets: Vec2[] = [];
+  let frame = { w: tw, h: th };
   if (opt.layout === 'full') {
     offsets.push([0, 0]);
   } else {
-    const nx = Math.ceil(coverRadius / tw) + 1;
-    const ny = Math.ceil(coverRadius / th) + 1;
-    const reach = coverRadius + Math.hypot(tw, th);
+    frame = { w: opt.areaW, h: opt.areaH };
+    const reach = Math.max(coverRadius, Math.hypot(opt.areaW, opt.areaH) / 2) + Math.hypot(tw, th);
+    const nx = Math.ceil(reach / tw) + 1;
+    const ny = Math.ceil(reach / th) + 1;
     for (let j = -ny; j <= ny; j++) {
       for (let i = -nx; i <= nx; i++) {
         const ox = i * tw + (opt.grid === 'staggered' && j & 1 ? tw / 2 : 0);
@@ -32,28 +53,30 @@ export function layoutPattern(svg: ParsedSvg, opt: PatternOptions, coverRadius: 
     }
   }
 
-  const MAX_SHAPES = 8000;
+  const MAX_SHAPES = 20000;
   let truncated = false;
-  const holes: Polygon[][] = [];
+  const shapes: Polygon[][] = [];
   const strands: Polyline[] = [];
-  const TOL = 0.03; // mm: outlines are simplified to this tolerance before geometry
-  const baseFills = svg.fills.map((shape) => shape.map((c) => simplify(c.map(local), TOL, true)).filter((c) => c.length >= 3)).filter((sh) => sh.length);
+  const TOL = Math.min(0.03, opt.widthMm / 4000); // mm: outlines are simplified to this before geometry
+  const baseFills = svg.fills
+    .map((shape) => shape.map((c) => simplify(c.map(local), TOL, true)).filter((c) => c.length >= 3))
+    .filter((sh) => sh.length);
   const baseStrokes = svg.strokes.map((s) => ({ pts: simplify(s.pts.map(local), TOL, s.closed), width: s.width * k, closed: s.closed }));
 
   for (const [ox, oy] of offsets) {
-    if (opt.mode === 'holes') {
-      for (const shape of baseFills) {
-        if (holes.length >= MAX_SHAPES) { truncated = true; break; }
-        holes.push(shape.map((c) => c.map(([x, y]) => [x + ox, y + oy] as Vec2)));
-      }
-    } else {
+    if (opt.mode === 'strokes') {
       for (const s of baseStrokes) {
         if (strands.length >= MAX_SHAPES) { truncated = true; break; }
         strands.push({ ...s, pts: s.pts.map(([x, y]) => [x + ox, y + oy] as Vec2) });
       }
+    } else {
+      for (const shape of baseFills) {
+        if (shapes.length >= MAX_SHAPES) { truncated = true; break; }
+        shapes.push(ox || oy ? shape.map((c) => c.map(([x, y]) => [x + ox, y + oy] as Vec2)) : shape);
+      }
     }
   }
-  return { pattern: { mode: opt.mode, holes, strands }, truncated };
+  return { pattern: { mode: opt.mode, shapes, strands, frame }, truncated };
 }
 
 /** Ramer–Douglas–Peucker. Closed rings are split at the point farthest from the first one. */

@@ -4,7 +4,26 @@ import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import type { PartId, PartMesh } from './types';
 
-export type ViewId = 'formed' | 'blank' | 'assembly' | 'cavity' | 'plug' | 'ring';
+export type ViewId = 'formed' | 'blank' | 'assembly' | 'cavity' | 'plug' | 'ring' | 'mandrel' | 'shell';
+
+const VIEW_LABELS: [ViewId, string][] = [
+  ['formed', 'Formed'],
+  ['blank', 'Flat blank'],
+  ['assembly', 'Mold set'],
+  ['cavity', 'Cavity'],
+  ['plug', 'Plug'],
+  ['ring', 'Clamp ring'],
+  ['mandrel', 'Mandrel'],
+  ['shell', 'Clamp shell'],
+];
+
+/** The views that make sense for the parts this shape produced. */
+export function viewsFor(parts: PartMesh[] | null): [ViewId, string][] {
+  if (!parts) return VIEW_LABELS.slice(0, 2);
+  const has = new Set(parts.map((p) => p.id));
+  const molds = has.has('cavity') || has.has('mandrel');
+  return VIEW_LABELS.filter(([id]) => id === 'formed' || id === 'blank' || (id === 'assembly' ? molds : has.has(id)));
+}
 
 const COLORS: Record<PartId, string> = {
   formed: '#d9a441',
@@ -13,6 +32,8 @@ const COLORS: Record<PartId, string> = {
   cavity: '#8fa3b8',
   plug: '#a7b89a',
   ring: '#b39ddb',
+  mandrel: '#8fa3b8',
+  shell: '#b39ddb',
 };
 
 interface Placed {
@@ -42,20 +63,35 @@ function arrange(parts: PartMesh[], view: ViewId): Placed[] {
     case 'cavity':
     case 'plug':
     case 'ring':
+    case 'mandrel':
+    case 'shell':
       return one(view);
     case 'assembly': {
+      const mandrel = get('mandrel'), shell = get('shell'), formed = get('formed');
+      if (mandrel && shell && formed) {
+        // full wrap: band on the mandrel, the two half shells pulled apart either side
+        const gap = 18;
+        return [
+          { part: mandrel },
+          { part: formed, position: [0, 0, 4] },
+          { part: shell, position: [-gap, 0, 4] },
+          { part: shell, position: [gap, 0, 4], rotation: [0, 0, Math.PI] },
+        ];
+      }
       const cavity = get('cavity'), blank = get('blank'), ring = get('ring'), plug = get('plug');
-      if (!cavity || !blank || !ring || !plug) return [];
+      if (!cavity || !blank || !plug) return [];
       const H = zRange(cavity)[1];
       const gap = Math.max(15, H * 0.4);
       const P = zRange(plug)[1];
-      return [
-        { part: cavity },
-        { part: blank, position: [0, 0, H + gap] },
-        { part: ring, position: [0, 0, H + gap * 2] },
-        // plug is stored upside down for printing; flip it back to pressing orientation
-        { part: plug, position: [0, 0, H + gap * 3 + P], rotation: [Math.PI, 0, 0] },
-      ];
+      const out: Placed[] = [{ part: cavity }, { part: blank, position: [0, 0, H + gap] }];
+      let level = H + gap * 2;
+      if (ring) {
+        out.push({ part: ring, position: [0, 0, level] });
+        level += gap;
+      }
+      // plug is stored upside down for printing; flip it back to pressing orientation
+      out.push({ part: plug, position: [0, 0, level + P], rotation: [Math.PI, 0, 0] });
+      return out;
     }
   }
 }
@@ -91,9 +127,6 @@ function Fit({ placed, view }: { placed: Placed[]; view: ViewId }) {
   const lastKey = useRef('');
   useEffect(() => {
     if (!placed.length || !controls) return;
-    const key = view;
-    if (lastKey.current === key) return;
-    lastKey.current = key;
     const box = new THREE.Box3();
     const v = new THREE.Vector3();
     for (const p of placed) {
@@ -109,6 +142,11 @@ function Fit({ placed, view }: { placed: Placed[]; view: ViewId }) {
     const c = box.getCenter(new THREE.Vector3());
     const center = new THREE.Vector3(c.x, c.z, -c.y);
     const radius = box.getSize(new THREE.Vector3()).length() / 2;
+    // Re-frame when the view changes or the model's size changes a lot (new shape, new scale),
+    // but not on every small tweak, so the user's camera angle is kept while fine-tuning.
+    const key = `${view}|${Math.round(Math.log2(radius) * 3)}`;
+    if (lastKey.current === key) return;
+    lastKey.current = key;
     const cam = camera as THREE.PerspectiveCamera;
     const dist = radius / Math.sin(THREE.MathUtils.degToRad(cam.fov / 2)) * 1.05;
     const dir = new THREE.Vector3(0.55, 0.62, 0.95).normalize();

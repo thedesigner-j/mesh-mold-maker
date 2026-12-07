@@ -1,25 +1,30 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import './App.css';
-import { Preview, type ViewId } from './Preview';
-import { buildZip, downloadBlob } from './export/zip';
-import { layoutPattern, SAMPLE_TILE_SVG, type PatternOptions } from './pattern/layout';
+import { Preview, viewsFor, type ViewId } from './Preview';
+import { buildZip, downloadBlob, exportFiles } from './export/zip';
+import { designAspect, layoutPattern, SAMPLE_TILE_SVG, type PatternOptions } from './pattern/layout';
 import { parseSvg, type ParsedSvg } from './pattern/svg';
-import { DEFAULT_SETTINGS, type BuildInfo, type PartMesh, type Settings, type WorkerRequest, type WorkerResponse } from './types';
+import { DEFAULT_SETTINGS, type BuildInfo, type PartMesh, type ReadMode, type Settings, type ShapeId, type WorkerRequest, type WorkerResponse } from './types';
 
 type Step = 0 | 1 | 2 | 3;
 const STEPS = ['Pattern', 'Shape', 'Print & fit', 'Export'];
+const SAMPLE_NAME = 'Sample hex grid';
+const SAMPLE_OPTS: PatternOptions = { mode: 'holes', layout: 'tile', grid: 'staggered', widthMm: 8, areaW: 100, areaH: 100 };
 
 interface Loaded {
   name: string;
   svg: ParsedSvg;
 }
 
+const r1 = (n: number) => Math.round(n * 10) / 10;
+
 export default function App() {
   const [step, setStep] = useState<Step>(0);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
-  const [loaded, setLoaded] = useState<Loaded>(() => ({ name: 'Sample hex grid', svg: parseSvg(SAMPLE_TILE_SVG) }));
-  const [popt, setPopt] = useState<PatternOptions>({ mode: 'holes', layout: 'tile', grid: 'staggered', widthMm: 8 });
+  const [loaded, setLoaded] = useState<Loaded>(() => ({ name: SAMPLE_NAME, svg: parseSvg(SAMPLE_TILE_SVG) }));
+  const [popt, setPopt] = useState<PatternOptions>(SAMPLE_OPTS);
   const [importError, setImportError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
   const [view, setView] = useState<ViewId>('formed');
 
   const [parts, setParts] = useState<PartMesh[] | null>(null);
@@ -30,9 +35,12 @@ export default function App() {
   const [exporting, setExporting] = useState(false);
 
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setSettings((s) => ({ ...s, [k]: v }));
+  const aspect = useMemo(() => designAspect(loaded.svg, popt.mode), [loaded, popt.mode]);
+  const designW = popt.layout === 'full' ? popt.widthMm : popt.areaW;
+  const designH = popt.layout === 'full' ? popt.widthMm * aspect : popt.areaH;
 
   // ---- Pattern layout (main thread, cheap)
-  const laid = useMemo(() => layoutPattern(loaded.svg, popt, settings.baseDiameter / 2), [loaded, popt, settings.baseDiameter]);
+  const laid = useMemo(() => layoutPattern(loaded.svg, popt, settings.shape === 'dome' ? settings.baseDiameter / 2 : 0), [loaded, popt, settings.shape, settings.baseDiameter]);
 
   // ---- Geometry worker
   const workerRef = useRef<Worker | null>(null);
@@ -63,43 +71,57 @@ export default function App() {
       setBuilding(true);
       const req: WorkerRequest = { type: 'build', id, settings, pattern: laid.pattern };
       workerRef.current.postMessage(req);
-    }, 250);
+    }, 300);
     return () => clearTimeout(t);
   }, [settings, laid]);
+
+  // keep the selected view valid for the shape's parts
+  const views = useMemo(() => viewsFor(parts), [parts]);
+  useEffect(() => {
+    if (parts && !views.some(([id]) => id === view)) setView('formed');
+  }, [views, view, parts]);
 
   // ---- Import
   const onFile = useCallback(async (file: File) => {
     setImportError(null);
+    setImporting(true);
+    await new Promise((r) => setTimeout(r, 30)); // let "Reading…" paint
     try {
       const svg = parseSvg(await file.text());
       if (!svg.fills.length && !svg.strokes.length) throw new Error('No shapes found in that SVG.');
+      const mode: ReadMode = svg.fills.length ? 'solid' : 'strokes';
+      const box = mode === 'solid' ? designBoxWidth(svg) : svg.viewBox.w;
+      const natural = svg.mmPerUnit ? box * svg.mmPerUnit : 150;
       setLoaded({ name: file.name.replace(/\.svg$/i, ''), svg });
-      const widthMm = svg.mmPerUnit ? svg.viewBox.w * svg.mmPerUnit : settings.baseDiameter;
-      setPopt((p) => ({
-        ...p,
-        layout: 'full',
-        widthMm: Math.round(widthMm * 10) / 10,
-        mode: svg.fills.length ? 'holes' : 'strokes',
-      }));
+      setPopt((p) => ({ ...p, mode, layout: 'full', widthMm: r1(natural) }));
       setView('formed');
     } catch (e) {
       setImportError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setImporting(false);
     }
-  }, [settings.baseDiameter]);
+  }, []);
+
+  const useSample = () => {
+    setLoaded({ name: SAMPLE_NAME, svg: parseSvg(SAMPLE_TILE_SVG) });
+    setPopt(SAMPLE_OPTS);
+    setSettings((s) => ({ ...s, shape: 'dome' }));
+  };
 
   const onExport = async () => {
     if (!parts || !info) return;
     setExporting(true);
     try {
-      const name = loaded.name.replace(/[^\w-]+/g, '-').toLowerCase() || 'mesh-mold';
+      const base = loaded.name.replace(/[^\w-]+/g, '-').toLowerCase() || 'mesh-mold';
       const blob = await buildZip(parts, settings, info, loaded.name);
-      downloadBlob(blob, `${name}_dome-${settings.baseDiameter}x${settings.domeHeight}.zip`);
+      downloadBlob(blob, `${base}_${settings.shape}.zip`);
     } finally {
       setExporting(false);
     }
   };
 
   const a = settings.baseDiameter / 2;
+  const s = settings;
 
   return (
     <div className="app">
@@ -110,7 +132,7 @@ export default function App() {
           </div>
           <div>
             <h1>Mesh Mold Maker</h1>
-            <p>Flat SVG mesh → dome mold set</p>
+            <p>Flat SVG mesh → formed part + molds</p>
           </div>
         </header>
 
@@ -127,29 +149,42 @@ export default function App() {
           {step === 0 && (
             <section>
               <h2>Import pattern</h2>
-              <p className="hint">Filled closed shapes become the holes; everything else is solid strand.</p>
-              <DropZone onFile={onFile} />
+              <p className="hint">Draw the mesh in black: black is plastic, white is open. The design's outline becomes the part's shape.</p>
+              <DropZone onFile={onFile} busy={importing} />
               {importError && <p className="error">{importError}</p>}
               <div className="loaded">
                 <strong>{loaded.name}</strong>
                 <span>
                   {loaded.svg.fills.length} filled · {loaded.svg.strokes.length} stroked shapes
-                  {loaded.svg.ignoredBackground ? ` · ${loaded.svg.ignoredBackground} background ignored` : ''}
+                  {loaded.svg.ignoredBackground ? ` · background ignored` : ''}
                 </span>
-                {loaded.name !== 'Sample hex grid' && (
-                  <button className="link" onClick={() => { setLoaded({ name: 'Sample hex grid', svg: parseSvg(SAMPLE_TILE_SVG) }); setPopt({ mode: 'holes', layout: 'tile', grid: 'staggered', widthMm: 8 }); }}>
-                    Use sample instead
-                  </button>
-                )}
+                {loaded.name !== SAMPLE_NAME && <button className="link" onClick={useSample}>Use sample instead</button>}
               </div>
 
-              <Seg label="Pattern is" value={popt.layout} onChange={(v) => setPopt({ ...popt, layout: v })} options={[['full', 'Full layout'], ['tile', 'Tile to repeat']]} />
-              {popt.layout === 'tile' && (
-                <Seg label="Repeat as" value={popt.grid} onChange={(v) => setPopt({ ...popt, grid: v })} options={[['square', 'Square grid'], ['staggered', 'Hex / staggered']]} />
+              <Seg label="Read the SVG as" value={popt.mode} onChange={(v) => setPopt({ ...popt, mode: v })} options={[['solid', 'Black is solid'], ['holes', 'Black is holes'], ['strokes', 'Lines are strands']]} />
+
+              <Seg label="Pattern is" value={popt.layout} onChange={(v) => setPopt({ ...popt, layout: v })} options={[['full', 'Whole design'], ['tile', 'Tile to repeat']]} />
+
+              {popt.layout === 'full' ? (
+                <>
+                  <div className="pair">
+                    <Num label="Width" unit="mm" value={r1(designW)} min={5} max={2000} step={1} onChange={(v) => setPopt({ ...popt, widthMm: v })} />
+                    <span className="lock" title="Width and height stay in proportion">🔗</span>
+                    <Num label="Height" unit="mm" value={r1(designH)} min={5} max={2000} step={1} onChange={(v) => setPopt({ ...popt, widthMm: v / aspect })} />
+                  </div>
+                  <p className="hint">Set either one; the other follows the design's proportions.</p>
+                </>
+              ) : (
+                <>
+                  <Seg label="Repeat as" value={popt.grid} onChange={(v) => setPopt({ ...popt, grid: v })} options={[['square', 'Square grid'], ['staggered', 'Hex / staggered']]} />
+                  <Num label="Tile width" unit="mm" value={popt.widthMm} min={1} max={500} step={0.5} onChange={(v) => setPopt({ ...popt, widthMm: v })} />
+                  <div className="pair">
+                    <Num label="Area width" unit="mm" value={popt.areaW} min={10} max={2000} step={1} onChange={(v) => setPopt({ ...popt, areaW: v })} />
+                    <Num label="Area height" unit="mm" value={popt.areaH} min={10} max={2000} step={1} onChange={(v) => setPopt({ ...popt, areaH: v })} />
+                  </div>
+                </>
               )}
-              <Num label={popt.layout === 'tile' ? 'Tile width' : 'Pattern width'} unit="mm" value={popt.widthMm} min={1} max={1000} step={0.5} onChange={(v) => setPopt({ ...popt, widthMm: v })} />
-              <Seg label="Read the SVG as" value={popt.mode} onChange={(v) => setPopt({ ...popt, mode: v })} options={[['holes', 'Fills are holes'], ['strokes', 'Strokes are strands']]} />
-              {laid.truncated && <p className="warn">Pattern is very dense; only the first 8000 shapes are used.</p>}
+              {laid.truncated && <p className="warn">Pattern is very dense; only the first 20,000 shapes are used.</p>}
               <Next onClick={() => setStep(1)} />
             </section>
           )}
@@ -157,16 +192,49 @@ export default function App() {
           {step === 1 && (
             <section>
               <h2>Pick shape</h2>
-              <div className="presets">
-                <button className="preset on">Dome<small>spherical cap</small></button>
-                {['Hemisphere', 'Cylinder arc', 'Cone', 'Ellipsoid cap'].map((p) => (
-                  <button key={p} className="preset" disabled title="Coming in phase 2">{p}<small>phase 2</small></button>
+              <div className="shapes">
+                {SHAPES.map((sh) => (
+                  <button key={sh.id} className={`shape ${s.shape === sh.id ? 'on' : ''}`} onClick={() => set('shape', sh.id)}>
+                    {sh.icon}
+                    <strong>{sh.label}</strong>
+                    <small>{sh.hint}</small>
+                  </button>
                 ))}
               </div>
-              <Num label="Base diameter" unit="mm" value={settings.baseDiameter} min={20} max={300} step={1} onChange={(v) => setSettings((s) => ({ ...s, baseDiameter: v, domeHeight: Math.min(s.domeHeight, v / 2) }))} slider />
-              <Num label="Height" unit="mm" value={settings.domeHeight} min={2} max={a} step={0.5} onChange={(v) => set('domeHeight', v)} slider />
-              <p className="hint">Up to {a.toFixed(1)} mm (a hemisphere). Taller domes stretch the mesh more near the rim.</p>
-              {info && <p className="meta">Sphere radius {info.sphereRadius.toFixed(1)} mm · {info.holeCount} openings · {(info.openArea * 100).toFixed(0)}% open</p>}
+
+              {s.shape === 'dome' && (
+                <>
+                  <Num label="Base diameter" unit="mm" value={s.baseDiameter} min={20} max={400} step={1} onChange={(v) => setSettings((p) => ({ ...p, baseDiameter: v, domeHeight: Math.min(p.domeHeight, v / 2) }))} slider />
+                  <Num label="Dome height" unit="mm" value={s.domeHeight} min={2} max={a} step={0.5} onChange={(v) => set('domeHeight', v)} slider />
+                  <p className="hint">The design is cut to the circle. Up to {a.toFixed(0)} mm tall (a hemisphere).</p>
+                  {popt.layout === 'full' && Math.abs(designW - s.baseDiameter) > 1 && (
+                    <button className="link" onClick={() => setPopt({ ...popt, widthMm: s.baseDiameter })}>Fit design width to the dome ({s.baseDiameter} mm)</button>
+                  )}
+                </>
+              )}
+              {s.shape === 'pillow' && (
+                <>
+                  <Num label="Bump height" unit="mm" value={s.pillowHeight} min={1} max={Math.max(2, r1(Math.min(designW, designH) * 0.4))} step={0.5} onChange={(v) => set('pillowHeight', v)} slider />
+                  <p className="hint">The design's box ({r1(designW)} × {r1(designH)} mm) is pressed into a soft bump. It stretches the mesh, most in the middle.</p>
+                </>
+              )}
+              {s.shape === 'bend' && (
+                <>
+                  <Seg label="Bend along" value={s.bendAlong} onChange={(v) => set('bendAlong', v)} options={[['width', `Width (${r1(designW)} mm)`], ['height', `Height (${r1(designH)} mm)`]]} />
+                  <Num label="Curve" unit="°" value={s.bendAngle} min={10} max={180} step={1} onChange={(v) => set('bendAngle', v)} slider />
+                  <p className="hint">How much of a circle the panel wraps: 180° is a half pipe. Bending doesn't stretch the mesh, so the design stays exactly as drawn.</p>
+                </>
+              )}
+              {s.shape === 'wrap' && (
+                <>
+                  <Seg label="Wrap along" value={s.wrapAlong} onChange={(v) => set('wrapAlong', v)} options={[['width', `Width (${r1(designW)} mm)`], ['height', `Height (${r1(designH)} mm)`]]} />
+                  <Num label="Glue tab" unit="mm" value={s.wrapOverlap} min={0} max={20} step={0.5} onChange={(v) => set('wrapOverlap', v)} slider />
+                  <p className="hint">The band rolls into a ring around a printed mandrel; its length sets the diameter. The glue tab overlaps the other end at the seam.</p>
+                </>
+              )}
+              {s.shape === 'flat' && <p className="hint">No forming: you get the flat mesh only, at the size you set.</p>}
+
+              {info?.notes.map((n) => <p key={n} className="meta">{n}{info.holeCount ? ` · ${info.holeCount} openings · ${(info.openArea * 100).toFixed(0)}% open` : ''}</p>)}
               <Next onClick={() => setStep(2)} />
             </section>
           )}
@@ -174,22 +242,31 @@ export default function App() {
           {step === 2 && (
             <section>
               <h2>Print &amp; fit</h2>
-              <Num label="Mesh thickness" unit="mm" value={settings.meshThickness} min={0.4} max={4} step={0.1} onChange={(v) => set('meshThickness', v)} />
-              <Num label="Minimum strand width" unit="mm" value={settings.minStrand} min={0.4} max={5} step={0.1} onChange={(v) => set('minStrand', v)} />
-              <Num label="Clearance" unit="mm" value={settings.clearance} min={0} max={1} step={0.05} onChange={(v) => set('clearance', v)} />
-              <Num label="Rim (flange) width" unit="mm" value={settings.flangeWidth} min={6} max={40} step={1} onChange={(v) => set('flangeWidth', v)} />
-              <Seg label="Mold material" value={settings.material} onChange={(v) => set('material', v)} options={[['PLA', 'PLA'], ['TPU', 'TPU cavity']]} />
-              <Num label="Printer bed size" unit="mm" value={settings.bedSize} min={100} max={600} step={1} onChange={(v) => set('bedSize', v)} />
-              <details>
-                <summary>Mold details</summary>
-                <Num label="Clamp ring thickness" unit="mm" value={settings.ringThickness} min={2} max={15} step={0.5} onChange={(v) => set('ringThickness', v)} />
-                <Num label="Alignment pins" unit="" value={settings.pinCount} min={2} max={8} step={1} onChange={(v) => set('pinCount', Math.round(v))} />
-                <Num label="Pin diameter" unit="mm" value={settings.pinDiameter} min={2} max={10} step={0.5} onChange={(v) => set('pinDiameter', v)} />
-                <Num label="Cavity floor" unit="mm" value={settings.moldFloor} min={2} max={30} step={0.5} onChange={(v) => set('moldFloor', v)} />
-                <Num label="Cavity wall" unit="mm" value={settings.moldWall} min={3} max={30} step={0.5} onChange={(v) => set('moldWall', v)} />
-                <Num label="Lip rounding" unit="mm" value={settings.edgeRound} min={0} max={6} step={0.25} onChange={(v) => set('edgeRound', v)} />
-              </details>
-              <button className="link" onClick={() => setSettings(DEFAULT_SETTINGS)}>Reset to defaults</button>
+              <Num label="Mesh thickness" unit="mm" value={s.meshThickness} min={0.4} max={4} step={0.1} onChange={(v) => set('meshThickness', v)} />
+              <Num label="Minimum strand width" unit="mm" value={s.minStrand} min={0.4} max={5} step={0.1} onChange={(v) => set('minStrand', v)} />
+              <Num label="Solid edge" unit="mm" value={s.edgeBorder} min={0} max={10} step={0.5} onChange={(v) => set('edgeBorder', v)} />
+              <Num label="Clearance" unit="mm" value={s.clearance} min={0} max={1} step={0.05} onChange={(v) => set('clearance', v)} />
+              {(s.shape === 'dome' || s.shape === 'pillow') && (
+                <Num label="Clamp rim width" unit="mm" value={s.flangeWidth} min={6} max={40} step={1} onChange={(v) => set('flangeWidth', v)} />
+              )}
+              {s.shape !== 'flat' && <Seg label="Mold material" value={s.material} onChange={(v) => set('material', v)} options={[['PLA', 'PLA'], ['TPU', 'TPU cavity']]} />}
+              <Num label="Printer bed size" unit="mm" value={s.bedSize} min={100} max={600} step={1} onChange={(v) => set('bedSize', v)} />
+              {s.shape !== 'flat' && (
+                <details>
+                  <summary>Mold details</summary>
+                  {(s.shape === 'dome' || s.shape === 'pillow') && (
+                    <>
+                      <Num label="Clamp ring thickness" unit="mm" value={s.ringThickness} min={2} max={15} step={0.5} onChange={(v) => set('ringThickness', v)} />
+                      <Num label="Alignment pins" unit="" value={s.pinCount} min={2} max={8} step={1} onChange={(v) => set('pinCount', Math.round(v))} />
+                      <Num label="Pin diameter" unit="mm" value={s.pinDiameter} min={2} max={10} step={0.5} onChange={(v) => set('pinDiameter', v)} />
+                    </>
+                  )}
+                  <Num label="Mold floor" unit="mm" value={s.moldFloor} min={2} max={30} step={0.5} onChange={(v) => set('moldFloor', v)} />
+                  <Num label="Mold wall" unit="mm" value={s.moldWall} min={3} max={30} step={0.5} onChange={(v) => set('moldWall', v)} />
+                  {s.shape === 'dome' && <Num label="Lip rounding" unit="mm" value={s.edgeRound} min={0} max={6} step={0.25} onChange={(v) => set('edgeRound', v)} />}
+                </details>
+              )}
+              <button className="link" onClick={() => setSettings({ ...DEFAULT_SETTINGS, shape: s.shape })}>Reset to defaults</button>
               <Next onClick={() => setStep(3)} />
             </section>
           )}
@@ -197,13 +274,21 @@ export default function App() {
           {step === 3 && (
             <section>
               <h2>Export</h2>
-              {info ? (
+              {info && parts ? (
                 <table className="files">
                   <tbody>
-                    <tr><td>piece-A_mesh-blank.stl</td><td>{info.blankDiameter.toFixed(0)} mm, flat</td></tr>
-                    <tr><td>piece-A_mold-cavity.stl</td><td>{info.moldDiameter.toFixed(0)} × {info.moldHeight.toFixed(0)} mm, open side up</td></tr>
-                    <tr><td>piece-A_mold-plug.stl</td><td>{info.plugHeight.toFixed(0)} mm tall, flat back down</td></tr>
-                    <tr><td>clamp-ring.stl</td><td>{settings.ringThickness} mm, flat</td></tr>
+                    {exportFiles(parts, settings).map((f) => {
+                      const d = info.dims[f.id];
+                      return (
+                        <tr key={f.name}>
+                          <td>{f.name}</td>
+                          <td>
+                            {f.qty > 1 ? `print ${f.qty} · ` : ''}
+                            {d ? `${d[0].toFixed(0)}×${d[1].toFixed(0)}×${d[2].toFixed(0)} mm` : ''}
+                          </td>
+                        </tr>
+                      );
+                    })}
                     <tr><td>forming-guide.txt</td><td>steps and part list</td></tr>
                   </tbody>
                 </table>
@@ -230,14 +315,7 @@ export default function App() {
 
       <main className="stage">
         <div className="views" role="tablist">
-          {([
-            ['formed', 'Formed'],
-            ['blank', 'Flat blank'],
-            ['assembly', 'Mold set'],
-            ['cavity', 'Cavity'],
-            ['plug', 'Plug'],
-            ['ring', 'Clamp ring'],
-          ] as [ViewId, string][]).map(([id, label]) => (
+          {views.map(([id, label]) => (
             <button key={id} role="tab" aria-selected={view === id} className={view === id ? 'on' : ''} onClick={() => setView(id)}>
               {label}
             </button>
@@ -245,18 +323,42 @@ export default function App() {
         </div>
         <div className="canvas">
           <Preview parts={parts} view={view} />
-          {building && <div className="busy">Building…</div>}
+          {(building || importing) && <div className="busy">{importing ? 'Reading SVG…' : 'Building…'}</div>}
         </div>
-        <p className="caption">
-          {view === 'formed' && 'Preview of the formed piece (MVP model, no pre-distortion yet).'}
-          {view === 'blank' && 'The flat blank you print and heat. Red marks strands thinner than the minimum.'}
-          {view === 'assembly' && 'Cavity, blank, clamp ring and plug, exploded in pressing order.'}
-          {(view === 'cavity' || view === 'plug' || view === 'ring') && 'Shown as it sits on the print bed.'}
-        </p>
+        <p className="caption">{CAPTIONS[view]}</p>
       </main>
     </div>
   );
 }
+
+function designBoxWidth(svg: ParsedSvg) {
+  let minX = Infinity, maxX = -Infinity;
+  for (const sh of svg.fills) for (const c of sh) for (const [x] of c) { if (x < minX) minX = x; if (x > maxX) maxX = x; }
+  return maxX > minX ? maxX - minX : svg.viewBox.w;
+}
+
+const CAPTIONS: Record<ViewId, string> = {
+  formed: 'The finished piece after forming.',
+  blank: 'The flat mesh you print. Red marks strands thinner than the minimum.',
+  assembly: 'The mold set, exploded in the order you use it.',
+  cavity: 'Shown as it sits on the print bed.',
+  plug: 'Shown as it sits on the print bed.',
+  ring: 'Shown as it sits on the print bed.',
+  mandrel: 'Shown as it sits on the print bed.',
+  shell: 'Shown as it sits on the print bed. Print two.',
+};
+
+const icon = (d: ReactNode) => (
+  <svg viewBox="0 0 48 32" className="ico" aria-hidden fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">{d}</svg>
+);
+
+const SHAPES: { id: ShapeId; label: string; hint: string; icon: ReactNode }[] = [
+  { id: 'dome', label: 'Dome', hint: 'round cap', icon: icon(<><path d="M6 26 Q24 -2 42 26" /><path d="M3 26h42" /></>) },
+  { id: 'pillow', label: 'Pillow', hint: 'soft bump', icon: icon(<><path d="M4 26 C10 26 12 10 24 10 C36 10 38 26 44 26" /><path d="M3 26h42" /></>) },
+  { id: 'bend', label: 'Curved panel', hint: 'bends, no stretch', icon: icon(<><path d="M6 24 A22 22 0 0 1 42 24" /><path d="M10 24 A18 18 0 0 1 38 24" opacity="0.4" /></>) },
+  { id: 'wrap', label: 'Full wrap', hint: 'ring / lantern', icon: icon(<><ellipse cx="24" cy="8" rx="12" ry="4" /><path d="M12 8v16M36 8v16" /><path d="M12 24a12 4 0 0 0 24 0" /></>) },
+  { id: 'flat', label: 'Flat', hint: 'no forming', icon: icon(<><path d="M4 20 L18 12 L44 12 L30 20 Z" /></>) },
+];
 
 // ---------- small controls
 
@@ -264,8 +366,8 @@ function Num(props: { label: string; unit: string; value: number; min: number; m
   const { label, unit, value, min, max, step, onChange, slider } = props;
   const [text, setText] = useState(String(value));
   useEffect(() => setText(String(value)), [value]);
-  const commit = (s: string) => {
-    const v = parseFloat(s);
+  const commit = (str: string) => {
+    const v = parseFloat(str);
     if (Number.isFinite(v)) onChange(Math.min(max, Math.max(min, v)));
     else setText(String(value));
   };
@@ -314,7 +416,7 @@ function Next({ onClick }: { onClick: () => void }) {
   );
 }
 
-function DropZone({ onFile }: { onFile: (f: File) => void }) {
+function DropZone({ onFile, busy }: { onFile: (f: File) => void; busy: boolean }) {
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   return (
@@ -333,7 +435,7 @@ function DropZone({ onFile }: { onFile: (f: File) => void }) {
       tabIndex={0}
       onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && input.current?.click()}
     >
-      <strong>Drop an SVG here</strong>
+      <strong>{busy ? 'Reading SVG…' : 'Drop an SVG here'}</strong>
       <span>or click to choose a file</span>
       <input ref={input} type="file" accept=".svg,image/svg+xml" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); e.target.value = ''; }} />
     </div>

@@ -1,22 +1,29 @@
 import JSZip from 'jszip';
-import type { BuildInfo, PartMesh, Settings } from '../types';
+import type { BuildInfo, PartId, PartMesh, Settings } from '../types';
 import { toBinaryStl } from './stl';
 
-const FILES: { id: PartMesh['id']; name: string }[] = [
-  { id: 'blank', name: 'piece-A_mesh-blank.stl' },
-  { id: 'cavity', name: 'piece-A_mold-cavity.stl' },
-  { id: 'plug', name: 'piece-A_mold-plug.stl' },
-  { id: 'ring', name: 'clamp-ring.stl' },
+const FILES: { id: PartId; name: string; qty: number }[] = [
+  { id: 'blank', name: 'piece-A_mesh-blank.stl', qty: 1 },
+  { id: 'cavity', name: 'piece-A_mold-cavity.stl', qty: 1 },
+  { id: 'plug', name: 'piece-A_mold-plug.stl', qty: 1 },
+  { id: 'ring', name: 'clamp-ring.stl', qty: 1 },
+  { id: 'mandrel', name: 'mandrel.stl', qty: 1 },
+  { id: 'shell', name: 'clamp-shell_print-2.stl', qty: 2 },
 ];
+
+/** The files this build will export, in order. */
+export function exportFiles(parts: PartMesh[], _s: Settings) {
+  return FILES.filter((f) => parts.some((p) => p.id === f.id));
+}
 
 export async function buildZip(parts: PartMesh[], s: Settings, info: BuildInfo, projectName: string): Promise<Blob> {
   const zip = new JSZip();
-  for (const f of FILES) {
-    const p = parts.find((x) => x.id === f.id);
-    if (p) zip.file(f.name, toBinaryStl(p, `${projectName} ${f.name}`));
+  for (const f of exportFiles(parts, s)) {
+    const p = parts.find((x) => x.id === f.id)!;
+    zip.file(f.name, toBinaryStl(p, `${projectName} ${f.name}`));
   }
-  zip.file('forming-guide.txt', formingGuide(s, info, projectName));
-  zip.file('settings.json', JSON.stringify({ app: 'Mesh Mold Maker', version: 1, settings: s }, null, 2));
+  zip.file('forming-guide.txt', formingGuide(s, info, projectName, parts));
+  zip.file('settings.json', JSON.stringify({ app: 'Mesh Mold Maker', version: 2, settings: s }, null, 2));
   return zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
 }
 
@@ -31,35 +38,55 @@ export function downloadBlob(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-function formingGuide(s: Settings, info: BuildInfo, name: string): string {
-  const mm = (n: number) => `${n.toFixed(1)} mm`;
-  const tpu = s.material === 'TPU';
+const SHAPE_NAME = { dome: 'Dome', pillow: 'Pillow', bend: 'Curved panel', wrap: 'Full wrap', flat: 'Flat panel' };
+
+function formingGuide(s: Settings, info: BuildInfo, name: string, parts: PartMesh[]): string {
+  const dim = (id: PartId) => {
+    const d = info.dims[id];
+    return d ? `${d[0].toFixed(0)} × ${d[1].toFixed(0)} × ${d[2].toFixed(0)} mm` : '';
+  };
+  const files = exportFiles(parts, s)
+    .map((f) => `  ${f.qty} x ${f.name.padEnd(28)} ${dim(f.id)}`)
+    .join('\n');
+  const heat = `Heat the blank evenly with a heat gun until it goes soft (PLA: about 70–90 °C). Keep the gun moving${s.material === 'TPU' ? '' : ' and off the mold — PLA molds soften too'}.`;
+
+  const steps: Record<Settings['shape'], string> = {
+    dome: `  1. Set the blank in the cavity's pocket, over the pins.
+  2. Drop the clamp ring on top, over the pins, and hold it down (clamps or weights).
+  3. ${heat}
+  4. Press the plug straight down until it bottoms out. Hold 30–60 s while it cools.
+  5. Lift the plug and ring, pop out the piece, and trim the rim if you don't need it.`,
+    pillow: `  1. Set the blank in the cavity's pocket, over the pins.
+  2. Drop the clamp ring on top and hold it down (clamps or weights).
+  3. ${heat}
+  4. Press the plug straight down until it bottoms out. Hold 30–60 s while it cools.
+  5. Remove the ring, pop out the piece, and trim the rim if you don't need it.`,
+    bend: `  1. Lay the blank centred across the cavity's groove.
+  2. ${heat}
+  3. Press the plug down into the groove until it bottoms out. Hold 30–60 s while it cools.
+  4. Lift the plug and take out the curved panel.`,
+    wrap: `  1. Stand the mandrel on its base. Heat the blank until it goes soft (PLA: about 70–90 °C).
+  2. Wrap it around the mandrel with its bottom edge on the base; the glue tab goes over the other end.
+  3. Close the two clamp shells around it with the split lines at the seam, and fasten the ears
+     (M3 screws, zip ties or rubber bands). Let it cool 1–2 minutes.
+  4. Open the shells, slide the ring off, and glue the tab (CA glue or plastic cement).`,
+    flat: `  Print the blank flat. No forming needed.`,
+  };
+
   return `MESH MOLD MAKER — FORMING GUIDE
 Project: ${name}
-Shape: dome, ${mm(s.baseDiameter)} across, ${mm(s.domeHeight)} tall (sphere radius ${mm(info.sphereRadius)})
+Shape: ${SHAPE_NAME[s.shape]}${info.notes.length ? ` — ${info.notes.join('; ')}` : ''}
 
 PARTS TO PRINT (all already oriented for the bed)
-  1 x piece-A_mesh-blank.stl   flat, ${mm(s.meshThickness)} thick, ${mm(info.blankDiameter)} across. Print in the material you will form (PLA is easiest).
-  1 x piece-A_mold-cavity.stl  open side up, ${mm(info.moldDiameter)} across, ${mm(info.moldHeight)} tall.${tpu ? ' Print in TPU for a flexible cavity.' : ''}
-  1 x piece-A_mold-plug.stl    flat back down, ${mm(info.plugHeight)} tall.
-  1 x clamp-ring.stl           flat, ${mm(s.ringThickness)} thick.
-  Molds: 3–4 walls and 25%+ infill so they hold their shape under heat.
-
-FIT
-  Clearance between plug, mesh and cavity: ${s.clearance} mm.
-  The ${s.pinCount} pins on the cavity line up the blank and the clamp ring.
-
-FORMING STEPS
-  1. Set the blank in the cavity's pocket, over the pins.
-  2. Drop the clamp ring on top, over the pins, and hold it down (clamps or weights).
-  3. Heat the centre of the blank evenly with a heat gun until it goes soft
-     (PLA: about 70–90 °C). Keep moving the gun; don't aim at the mold for long${tpu ? '' : ' — PLA molds soften too'}.
-  4. Press the plug straight down until it bottoms out. Hold 30–60 s while it cools.
-  5. Lift the plug, remove the ring, and pop out the formed piece.
-  6. Trim the rim if you don't need it for connectors.
+${files}
+  Mesh blank: ${s.meshThickness} mm thick, in the material you will form (PLA is easiest).
+${s.shape === 'flat' ? '' : `  Molds: 3–4 walls and 25%+ infill so they hold their shape under heat.${s.material === 'TPU' ? ' Cavity in TPU.' : ''}
+  Clearance between plug, mesh and mold: ${s.clearance} mm.
+`}
+STEPS
+${steps[s.shape]}
 
 NOTES
-  This MVP forms the pattern without pre-distortion: openings near the rim of the dome
-  will look stretched compared to the drawing. Pre-warp comes in phase 2.
+  ${s.shape === 'dome' || s.shape === 'pillow' ? 'This shape stretches the mesh; the pattern is not pre-distorted yet, so openings stretch most where the surface is steepest.' : 'This shape bends without stretching, so the pattern keeps its drawn proportions.'}
 `;
 }
