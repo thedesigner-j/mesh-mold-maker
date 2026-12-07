@@ -6,6 +6,7 @@
 
 import type { CrossSection, Manifold, ManifoldToplevel } from 'manifold-3d';
 import type { BuildInfo, PartId, PartMesh, Pattern, Settings, Vec2 } from '../types';
+import { PuffField } from './field.ts';
 
 const SEG = 128;
 
@@ -225,8 +226,8 @@ export function buildAll(wasm: ManifoldToplevel, s: Settings, pattern: Pattern):
       case 'dome':
         stats = buildDome(ctx, design, pattern.mode, out);
         break;
-      case 'pillow':
-        stats = buildPillow(ctx, design, pattern.mode, out);
+      case 'box':
+        stats = buildBox(ctx, design, pattern.mode, out);
         break;
       case 'bend':
         stats = buildBend(ctx, design, pattern.mode, out);
@@ -247,7 +248,7 @@ export function buildAll(wasm: ManifoldToplevel, s: Settings, pattern: Pattern):
       dims[id] = [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]];
       parts.push(toPart(id, m));
     }
-    for (const id of ['blank', 'cavity', 'plug', 'ring', 'mandrel', 'shell'] as PartId[]) {
+    for (const id of ['blank', 'blankBack', 'cavity', 'plug', 'ring', 'cavity2', 'plug2', 'ring2', 'mandrel', 'shell'] as PartId[]) {
       const d = dims[id];
       if (d && Math.max(d[0], d[1]) > s.bedSize) {
         ctx.warnings.push(`The ${LABEL[id]} is ${Math.max(d[0], d[1]).toFixed(0)} mm across, bigger than your ${s.bedSize} mm bed.`);
@@ -261,7 +262,15 @@ export function buildAll(wasm: ManifoldToplevel, s: Settings, pattern: Pattern):
 
 const LABEL: Record<PartId, string> = {
   formed: 'formed piece',
+  formedBack: 'back half',
+  open: 'open box',
   blank: 'flat blank',
+  blankBack: 'back blank',
+  inMold: 'blank',
+  cavity2: 'front mold cavity',
+  plug2: 'front mold plug',
+  ring2: 'front clamp ring',
+  hinge: 'hinge rings',
   thin: 'thin areas',
   cavity: 'mold cavity',
   plug: 'mold plug',
@@ -368,69 +377,234 @@ function buildDome(ctx: Ctx, d: Design, mode: Pattern['mode'], out: Partial<Reco
   return openStats(ctx, region, mat);
 }
 
-// ---------------------------------------------------------------- pillow
+// ---------------------------------------------------------------- gift box
 
-function buildPillow(ctx: Ctx, d: Design, mode: Pattern['mode'], out: Partial<Record<PartId, Manifold>>): Stats {
-  const { s, M } = ctx;
-  const t = s.meshThickness, c = s.clearance;
-  const A = d.w / 2, B = d.h / 2;
-  const hp = Math.max(0.5, Math.min(s.pillowHeight, Math.min(A, B) * 0.8));
-  if (s.pillowHeight > hp + 1e-9) ctx.warnings.push(`Pillow height capped at ${hp.toFixed(1)} mm for this size.`);
-  const f = (u: number) => (Math.abs(u) >= 1 ? 0 : Math.cos((Math.PI * u) / 2) ** 2);
-  const bump = (x: number, y: number) => hp * f(x / A) * f(y / B);
-  ctx.notes.push(`Pillow ${(2 * A).toFixed(0)} × ${(2 * B).toFixed(0)} mm, ${hp.toFixed(1)} mm deep`);
+const HINGE_HOLE_R = 1.6;
+const PEG_R = 1.55;
+const CLASP_HOLE_R = 1.85;
 
-  const F = s.flangeWidth;
-  const region = ctx.rect(2 * A, 2 * B);
-  const pinXY: Vec2[] = [];
-  const px = A + F / 2, py = B + F / 2;
-  pinXY.push([px, py], [-px, py], [-px, -py], [px, -py]);
-  if (s.pinCount >= 6) pinXY.push([0, py], [0, -py]);
-  if (s.pinCount >= 8) pinXY.push([px, 0], [-px, 0]);
-  const holes = pinHoles(ctx, pinXY);
+interface Tabs {
+  hinges: Vec2[]; // hole centres
+  clasp: Vec2; // hole / peg centre
+  shape: CrossSection;
+  dir: Vec2; // outward direction of the hinge side
+}
 
-  const mat = materialIn(ctx, d, region, mode);
-  const blankOuter = ctx.keep(region.offset(F, 'Round'));
-  const blank2D = ctx.keep(ctx.keep(ctx.keep(blankOuter.subtract(region)).add(mat)).subtract(holes));
-  const thin = checkStrands(ctx, mat);
-  checkIslands(ctx, blank2D, 'the rim');
+/**
+ * Hinge tab(s) on the chosen side and a clasp tab straight across.
+ * A wide, flat side gets two hinges; a pointed or rounded one (a heart's tip) gets one.
+ */
+function placeTabs(ctx: Ctx, polys: Vec2[][], field: PuffField, side: Settings['hingeSide'], F: number): Tabs {
+  const dir: Vec2 = side === 'bottom' ? [0, -1] : side === 'top' ? [0, 1] : side === 'left' ? [-1, 0] : [1, 0];
+  const perp: Vec2 = [-dir[1], dir[0]];
+  const U = (p: Vec2) => p[0] * perp[0] + p[1] * perp[1];
+  const V = (p: Vec2) => p[0] * dir[0] + p[1] * dir[1];
+  const XY = (u: number, v: number): Vec2 => [perp[0] * u + dir[0] * v, perp[1] * u + dir[1] * v];
+  let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity, best: Vec2 = [0, 0];
+  for (const poly of polys) for (const p of poly) {
+    const u = U(p), v = V(p);
+    uMin = Math.min(uMin, u); uMax = Math.max(uMax, u); vMin = Math.min(vMin, v);
+    if (v > vMax) { vMax = v; best = [u, v]; }
+  }
+  const crossings = (u0: number) => {
+    const vs: number[] = [];
+    for (const poly of polys) for (let i = 0; i < poly.length; i++) {
+      const a = poly[i], b = poly[(i + 1) % poly.length];
+      const ua = U(a), ub = U(b);
+      if (ua === ub || (ua - u0) * (ub - u0) > 0) continue;
+      vs.push(V(a) + ((u0 - ua) / (ub - ua)) * (V(b) - V(a)));
+    }
+    return vs;
+  };
+  const cu = (uMin + uMax) / 2, span = uMax - uMin;
+  let hingeUV: Vec2[] = [best];
+  if (span > 50) {
+    const pair = [cu - 0.28 * span, cu + 0.28 * span].map((u) => [u, Math.max(...crossings(u))] as Vec2);
+    if (pair.every(([, v]) => Number.isFinite(v) && v > vMax - 0.12 * (vMax - vMin))) hingeUV = pair;
+  }
+  const uc = hingeUV.length === 1 ? hingeUV[0][0] : cu;
+  const claspUV: Vec2 = [uc, Math.min(...crossings(uc))];
 
-  const blank = ctx.keep(blank2D.extrude(t));
-  out.blank = blank;
-  const L = Math.max(1.2, Math.min(A, B) / 30);
-  out.formed = ctx.keep(ctx.keep(blank.refineToLength(L)).warp((v) => {
-    v[2] += bump(v[0], v[1]);
+  const tab = (uv: Vec2, out: number) => {
+    const n: Vec2 = [dir[0] * out, dir[1] * out];
+    const P = XY(uv[0], uv[1]);
+    let q: Vec2 = [P[0] + n[0] * (F + 3.5), P[1] + n[1] * (F + 3.5)];
+    // keep the hole clear of the outline and its rim (deep notches, like a heart's top)
+    for (let k = 0; k < 60 && (field.inside(q[0], q[1]) || field.distance(q[0], q[1]) < F + 3); k++) q = [q[0] + n[0] * 0.5, q[1] + n[1] * 0.5];
+    const shape = ctx.keep(ctx.CS.hull([ctx.circle(4.5, 32, P[0] - n[0], P[1] - n[1]), ctx.circle(4, 32, q[0], q[1])]));
+    return { q, shape };
+  };
+  const hs = hingeUV.map((uv) => tab(uv, 1));
+  const cl = tab(claspUV, -1);
+  return { hinges: hs.map((h) => h.q), clasp: cl.q, shape: ctx.keep(ctx.CS.union([...hs.map((h) => h.shape), cl.shape])), dir };
+}
+
+/** Snap peg standing on z = 0: a shaft through the other half's rim and a split, barbed head. */
+function pegAt(ctx: Ctx, [x, y]: Vec2, t: number): Manifold {
+  const { M } = ctx;
+  const shaftH = t + 0.4;
+  const shaft = ctx.keep(M.cylinder(shaftH, PEG_R, PEG_R, 32));
+  const head = ctx.keep(ctx.keep(M.cylinder(1.4, CLASP_HOLE_R + 0.2, PEG_R - 0.2, 32)).translate(0, 0, shaftH));
+  const slot = ctx.keep(ctx.keep(M.cube([0.8, 8, shaftH + 2], true)).translate(0, 0, 0.6 + (shaftH + 2) / 2));
+  return ctx.keep(ctx.keep(ctx.keep(M.union([shaft, head])).subtract(slot)).translate(x, y, 0));
+}
+
+/** Split rings that join the hinge holes of the two halves. */
+function hingeRings(ctx: Ctx, n: number): Manifold {
+  const { CS } = ctx;
+  const ring = ctx.keep(ctx.keep(ctx.circle(4.7, 48).subtract(ctx.circle(2.9, 48))).subtract(ctx.keep(ctx.keep(CS.square([3, 1.4], true)).translate(3.8, 0))));
+  const rings = Array.from({ length: n }, (_, i) => ctx.keep(ring.translate(i * 12, 0)));
+  return ctx.keep(ctx.keep(CS.union(rings)).extrude(1.8));
+}
+
+/** True when the silhouette is mirror-symmetric, so one mold set can form both halves. */
+function isSymmetric(ctx: Ctx, S: CrossSection): boolean {
+  const b = S.bounds();
+  const S0 = ctx.keep(S.translate(-(b.min[0] + b.max[0]) / 2, -(b.min[1] + b.max[1]) / 2));
+  const xor = (a: CrossSection) => ctx.keep(a.subtract(S0)).area() + ctx.keep(S0.subtract(a)).area();
+  const tol = 0.004 * S0.area();
+  return xor(ctx.keep(S0.mirror([0, 1]))) < tol || xor(ctx.keep(S0.mirror([1, 0]))) < tol;
+}
+
+/** A prism of `cs` refined and bent so its bottom follows `bottom(x, y)` and its top sits at `top`. */
+function heightPrism(ctx: Ctx, cs: CrossSection, L: number, bottom: (x: number, y: number) => number, top: number): Manifold {
+  return ctx.keep(ctx.keep(ctx.keep(cs.extrude(1)).refineToLength(L)).warp((v) => {
+    const z = v[2];
+    v[2] = bottom(v[0], v[1]) * (1 - z) + top * z;
   }));
+}
+
+function buildBox(ctx: Ctx, d: Design, mode: Pattern['mode'], out: Partial<Record<PartId, Manifold>>): Stats {
+  const { s, M } = ctx;
+  const t = s.meshThickness, c = s.clearance, F = Math.max(2, s.boxRim);
+  const O = d.outline;
+  const polys = O.toPolygons() as Vec2[][];
+  const two = s.boxHalves === 2;
+
+  // Height field that follows the outline. A narrow shape can't rise as far before the sides meet.
+  let H = Math.max(1, s.boxDepth);
+  let reach = 1.25 * H;
+  let field = new PuffField(polys, H, reach);
+  if (field.maxInset < reach * 0.999) {
+    const cap = Math.max(1, field.maxInset * 1.3);
+    if (H > cap + 1e-9) {
+      ctx.warnings.push(`Depth capped at ${cap.toFixed(1)} mm: deeper would make the sides too steep to form for a shape this narrow.`);
+      H = cap;
+    }
+    reach = Math.max(0.5, field.maxInset);
+    field = new PuffField(polys, H, reach);
+  }
+  ctx.notes.push(two ? `Each half ${H.toFixed(1)} mm deep; closed box about ${(2 * H + 2 * t).toFixed(0)} mm thick` : `${H.toFixed(1)} mm deep`);
+
+  // Blank silhouette: outline + thin rim (+ hinge and clasp tabs)
+  const tabs = two ? placeTabs(ctx, polys, field, s.hingeSide, F) : null;
+  const rimOuter = ctx.keep(O.offset(F, 'Round'));
+  const S = tabs ? ctx.keep(rimOuter.add(tabs.shape)) : rimOuter;
+  const rim = ctx.keep(S.subtract(ctx.keep(O.offset(-0.05, 'Miter', 2))));
+
+  const mat = materialIn(ctx, d, O, mode);
+  const thin = checkStrands(ctx, mat);
+  const base2D = ctx.keep(rim.add(mat));
+  checkIslands(ctx, base2D, 'the rim');
+  const circles = (pts: Vec2[], r: number) => (pts.length ? ctx.keep(ctx.CS.union(pts.map(([x, y]) => ctx.circle(r, 32, x, y)))) : ctx.empty());
+  const hingeHoles = circles(tabs?.hinges ?? [], HINGE_HOLE_R);
+  const front2D = tabs ? ctx.keep(ctx.keep(base2D.subtract(hingeHoles)).subtract(circles([tabs.clasp], CLASP_HOLE_R))) : base2D;
+  const back2D = tabs ? ctx.keep(base2D.subtract(hingeHoles)) : null;
+  const peg = tabs ? pegAt(ctx, tabs.clasp, t) : null;
+
+  out.blank = ctx.keep(front2D.extrude(t));
+  if (back2D && peg) out.blankBack = ctx.keep(M.union([ctx.keep(back2D.extrude(t)), ctx.keep(peg.translate(0, 0, t))]));
   if (!thin.isEmpty()) out.thin = ctx.keep(thin.extrude(t + 0.3));
 
-  // cavity: block with a pocket for the blank, pocket floor pushed down into the bump
-  const pocket = ctx.keep(blankOuter.offset(0.4, 'Round'));
-  const blockOutline = ctx.keep(pocket.offset(s.moldWall, 'Round'));
-  const floor = hp + s.moldFloor;
-  const block = ctx.keep(ctx.keep(blockOutline.extrude(floor + t)).translate(0, 0, -floor));
-  const cut = ctx.keep(ctx.keep(pocket.extrude(t + 1)).translate(0, 0, 0));
-  let cavity = ctx.keep(block.subtract(cut));
-  cavity = ctx.keep(ctx.keep(cavity.refineToLength(L * 1.2)).warp((v) => {
-    if (Math.abs(v[2]) < 1e-6) v[2] = -bump(v[0], v[1]);
+  // Formed halves in the closed position: front bulges up from z = 0, back bulges down.
+  const L = Math.max(0.8, Math.min(2.5, Math.min(d.w, d.h) / 45));
+  const hgt = (x: number, y: number) => field.height(x, y);
+  out.formed = ctx.keep(ctx.keep(out.blank.refineToLength(L)).warp((v) => {
+    v[2] += hgt(v[0], v[1]);
   }));
-  cavity = ctx.keep(M.union([cavity, ...pinPosts(ctx, pinXY)]));
-  out.cavity = onBed(ctx, cavity);
+  if (back2D && peg && tabs) {
+    const back = ctx.keep(ctx.keep(ctx.keep(back2D.extrude(t)).translate(0, 0, -t)).refineToLength(L)).warp((v) => {
+      v[2] -= hgt(v[0], v[1]);
+    });
+    out.formedBack = ctx.keep(M.union([ctx.keep(back), peg]));
+    // front swung open on the hinge line
+    const q: Vec2 = [tabs.hinges.reduce((a, h) => a + h[0], 0) / tabs.hinges.length, tabs.hinges.reduce((a, h) => a + h[1], 0) / tabs.hinges.length];
+    const a = 115;
+    const rot: [number, number, number] = tabs.dir[1] < 0 ? [a, 0, 0] : tabs.dir[1] > 0 ? [-a, 0, 0] : tabs.dir[0] < 0 ? [0, -a, 0] : [0, a, 0];
+    out.open = ctx.keep(ctx.keep(ctx.keep(out.formed.translate(-q[0], -q[1], 0)).rotate(rot)).translate(q[0], q[1], 0));
+    out.hinge = hingeRings(ctx, tabs.hinges.length);
+  }
 
-  // plug: footprint inside the forming area, bottom follows the bump raised by thickness + clearance
-  const inset = t + c + 0.5;
-  const zTop = t + s.ringThickness + 3;
-  const foot = ctx.rect(2 * (A - inset), 2 * (B - inset));
-  let body = ctx.keep(ctx.keep(foot.extrude(zTop - (t + c))).translate(0, 0, t + c));
-  body = ctx.keep(ctx.keep(body.refineToLength(L * 1.2)).warp((v) => {
-    if (Math.abs(v[2] - (t + c)) < 1e-6) v[2] = t + c - bump(v[0], v[1]);
-  }));
-  const plate = ctx.keep(ctx.keep(ctx.rect(2 * (A - inset) + 20, 2 * (B - inset) + 20).extrude(8)).translate(0, 0, zTop));
-  out.plug = onBed(ctx, ctx.keep(ctx.keep(M.union([body, plate])).rotate(180, 0, 0)));
+  // ---- Mold, modelled for the back half (bulging down, peg side up) with the blank at z ∈ [0, t].
+  const Tr = s.ringThickness;
+  const pinR = s.pinDiameter / 2;
+  const recess = ctx.keep(S.offset(c + 0.15, 'Round'));
+  const blockOutline = ctx.keep(S.offset(c + 0.15 + Math.max(s.moldWall, 2 * pinR + 4), 'Round'));
+  const pinXY = pinsAround(ctx, S, c + 0.15 + 1.5 + pinR, s.pinCount);
+  const holes = pinHoles(ctx, pinXY);
 
-  // clamp ring: frame around the forming area
-  const ringIn = ctx.keep(region.offset(1, 'Round'));
-  out.ring = ctx.keep(ctx.keep(ctx.keep(blockOutline.subtract(ringIn)).subtract(holes)).extrude(s.ringThickness));
-  return openStats(ctx, region, mat);
+  const Op = ctx.keep(O.offset(t + c, 'Round'));
+  const fieldP = new PuffField(Op.toPolygons() as Vec2[][], H + c, reach + t + c);
+  const zb = -(H + c + s.moldFloor);
+  const block = ctx.keep(ctx.keep(blockOutline.extrude(t - 0.1 - zb)).translate(0, 0, zb));
+  const recessCut = ctx.keep(recess.extrude(t + 1));
+  const pocket = heightPrism(ctx, Op, L, (x, y) => -fieldP.height(x, y), Math.min(0.5, t / 2));
+  let cavity = ctx.keep(M.union([ctx.keep(ctx.keep(block.subtract(recessCut)).subtract(pocket)), ...pinPosts(ctx, pinXY)]));
+
+  const body = heightPrism(ctx, O, L, (x, y) => t - hgt(x, y), t + Tr);
+  const plate = ctx.keep(ctx.keep(ctx.keep(O.offset(t + c + 4.6, 'Round')).extrude(4)).translate(0, 0, t + Tr));
+  let plug = ctx.keep(M.union([body, plate]));
+
+  const notch = tabs ? circles([tabs.clasp], 3.5) : ctx.empty();
+  let ring = ctx.keep(ctx.keep(ctx.keep(ctx.keep(blockOutline.subtract(ctx.keep(O.offset(t + c + 0.6, 'Round')))).subtract(holes)).subtract(notch)).extrude(Tr));
+
+  const mirror = (m: Manifold) => ctx.keep(m.mirror([0, 1, 0]));
+  const printPlug = (m: Manifold) => onBed(ctx, ctx.keep(m.rotate(180, 0, 0)));
+  if (two) {
+    out.inMold = out.blankBack;
+    out.cavity = onBed(ctx, cavity);
+    out.plug = printPlug(plug);
+    out.ring = ring;
+    if (isSymmetric(ctx, S)) {
+      ctx.notes.push('Outline is symmetric: one mold set forms both halves');
+    } else {
+      out.cavity2 = onBed(ctx, mirror(cavity));
+      out.plug2 = printPlug(mirror(plug));
+      out.ring2 = mirror(ring);
+      ctx.notes.push('Outline is not symmetric: the front half has its own (mirrored) mold set');
+    }
+  } else {
+    // a single piece goes in printed-side down so the design reads correctly from outside
+    cavity = mirror(cavity);
+    plug = mirror(plug);
+    ring = mirror(ring);
+    out.inMold = ctx.keep(ctx.keep(out.blank.rotate(180, 0, 0)).translate(0, 0, t));
+    out.cavity = onBed(ctx, cavity);
+    out.plug = printPlug(plug);
+    out.ring = ring;
+  }
+  return openStats(ctx, O, mat);
+}
+
+/** `n` pin centres on a contour around the silhouette, spread by angle from its centre. */
+function pinsAround(ctx: Ctx, S: CrossSection, dist: number, n: number): Vec2[] {
+  if (n <= 0) return [];
+  const loop = ctx.keep(S.offset(dist, 'Round')).toPolygons() as Vec2[][];
+  const pts = loop.reduce((a, p) => (p.length > a.length ? p : a), [] as Vec2[]);
+  const b = S.bounds();
+  const cx = (b.min[0] + b.max[0]) / 2, cy = (b.min[1] + b.max[1]) / 2;
+  const res: Vec2[] = [];
+  for (let k = 0; k < n; k++) {
+    const ang = Math.PI / 4 + (k / n) * Math.PI * 2;
+    let bestP = pts[0], bestD = Infinity;
+    for (const p of pts) {
+      let da = Math.abs(Math.atan2(p[1] - cy, p[0] - cx) - ang) % (2 * Math.PI);
+      if (da > Math.PI) da = 2 * Math.PI - da;
+      if (da < bestD) { bestD = da; bestP = p; }
+    }
+    res.push(bestP);
+  }
+  return res;
 }
 
 // ---------------------------------------------------------------- curved panel (bend)

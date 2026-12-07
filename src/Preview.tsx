@@ -4,22 +4,24 @@ import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import type { PartId, PartMesh } from './types';
 
-export type ViewId = 'formed' | 'blank' | 'assembly' | 'cavity' | 'plug' | 'ring' | 'mandrel' | 'shell';
+export type ViewId = 'formed' | 'open' | 'blank' | 'assembly' | 'cavity' | 'plug' | 'ring' | 'hinge' | 'mandrel' | 'shell';
 
 const VIEW_LABELS: [ViewId, string][] = [
   ['formed', 'Formed'],
+  ['open', 'Open'],
   ['blank', 'Flat blank'],
   ['assembly', 'Mold set'],
   ['cavity', 'Cavity'],
   ['plug', 'Plug'],
   ['ring', 'Clamp ring'],
+  ['hinge', 'Hinge rings'],
   ['mandrel', 'Mandrel'],
   ['shell', 'Clamp shell'],
 ];
 
 /** The views that make sense for the parts this shape produced. */
 export function viewsFor(parts: PartMesh[] | null): [ViewId, string][] {
-  if (!parts) return VIEW_LABELS.slice(0, 2);
+  if (!parts) return VIEW_LABELS.filter(([id]) => id === 'formed' || id === 'blank');
   const has = new Set(parts.map((p) => p.id));
   const molds = has.has('cavity') || has.has('mandrel');
   return VIEW_LABELS.filter(([id]) => id === 'formed' || id === 'blank' || (id === 'assembly' ? molds : has.has(id)));
@@ -27,7 +29,15 @@ export function viewsFor(parts: PartMesh[] | null): [ViewId, string][] {
 
 const COLORS: Record<PartId, string> = {
   formed: '#d9a441',
+  formedBack: '#c99436',
+  open: '#d9a441',
   blank: '#d9a441',
+  blankBack: '#d9a441',
+  inMold: '#d9a441',
+  cavity2: '#8fa3b8',
+  plug2: '#a7b89a',
+  ring2: '#b39ddb',
+  hinge: '#b39ddb',
   thin: '#e5484d',
   cavity: '#8fa3b8',
   plug: '#a7b89a',
@@ -52,17 +62,40 @@ function zRange(p: PartMesh): [number, number] {
   return [lo, hi];
 }
 
+function xRange(p: PartMesh): [number, number] {
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < p.positions.length; i += 3) {
+    const x = p.positions[i];
+    if (x < lo) lo = x;
+    if (x > hi) hi = x;
+  }
+  return [lo, hi];
+}
+
 function arrange(parts: PartMesh[], view: ViewId): Placed[] {
   const get = (id: PartId) => parts.find((p) => p.id === id);
   const one = (id: PartId): Placed[] => (get(id) ? [{ part: get(id)! }] : []);
+  /** Two parts side by side (e.g. front and back), `extra` riding along with the first. */
+  const pair = (a: PartId, b: PartId, extra: PartId[] = []): Placed[] => {
+    const A = get(a), B = get(b);
+    if (!A || !B) return [...one(a), ...extra.flatMap(one)];
+    const dx = xRange(A)[1] + 6, bx = -xRange(B)[0] + 6;
+    return [{ part: A, position: [-dx, 0, 0] }, ...extra.flatMap((id) => (get(id) ? [{ part: get(id)!, position: [-dx, 0, 0] as [number, number, number] }] : [])), { part: B, position: [bx, 0, 0] }];
+  };
   switch (view) {
     case 'formed':
-      return one('formed');
+      return [...one('formed'), ...one('formedBack')];
+    case 'open':
+      return [...one('open'), ...one('formedBack')];
     case 'blank':
-      return [...one('blank'), ...one('thin')];
+      return pair('blank', 'blankBack', ['thin']);
     case 'cavity':
+      return pair('cavity', 'cavity2');
     case 'plug':
+      return pair('plug', 'plug2');
     case 'ring':
+      return pair('ring', 'ring2');
+    case 'hinge':
     case 'mandrel':
     case 'shell':
       return one(view);
@@ -78,7 +111,7 @@ function arrange(parts: PartMesh[], view: ViewId): Placed[] {
           { part: shell, position: [gap, 0, 4], rotation: [0, 0, Math.PI] },
         ];
       }
-      const cavity = get('cavity'), blank = get('blank'), ring = get('ring'), plug = get('plug');
+      const cavity = get('cavity'), blank = get('inMold') ?? get('blank'), ring = get('ring'), plug = get('plug');
       if (!cavity || !blank || !plug) return [];
       const H = zRange(cavity)[1];
       const gap = Math.max(15, H * 0.4);

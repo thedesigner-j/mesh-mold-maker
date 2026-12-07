@@ -109,8 +109,8 @@ export default function App() {
       const natural = svg.mmPerUnit ? box * svg.mmPerUnit : 150;
       setLoaded({ name: file.name.replace(/\.svg$/i, ''), svg });
       setPopt((p) => ({ ...p, mode, layout: 'full', widthMm: r1(natural) }));
-      // The dome is always round; an imported design keeps its own outline on the pillow.
-      setSettings((p) => (p.shape === 'dome' ? { ...p, shape: 'pillow' } : p));
+      // The dome is always round; an imported design keeps its own outline as a gift box.
+      setSettings((p) => (p.shape === 'dome' ? { ...p, shape: 'box' } : p));
       setView('formed');
     } catch (e) {
       setImportError(e instanceof Error ? e.message : String(e));
@@ -224,7 +224,7 @@ export default function App() {
                   <Num label="Base diameter" unit="mm" value={s.baseDiameter} min={20} max={400} step={1} onChange={(v) => setSettings((p) => ({ ...p, baseDiameter: v, domeHeight: Math.min(p.domeHeight, v / 2) }))} slider />
                   <Num label="Dome height" unit="mm" value={s.domeHeight} min={2} max={a} step={0.5} onChange={(v) => set('domeHeight', v)} slider />
                   {popt.layout === 'full' && (aspect < 0.9 || aspect > 1.1) && (
-                    <p className="warn">The dome is always round, so your {r1(designW)} × {r1(designH)} mm design is cut to a circle. To keep its shape, pick Pillow, Curved panel, Full wrap or Flat.</p>
+                    <p className="warn">The dome is always round, so your {r1(designW)} × {r1(designH)} mm design is cut to a circle. To keep its shape, pick Gift box, Curved panel, Full wrap or Flat.</p>
                   )}
                   <p className="hint">The design is cut to the circle. Up to {a.toFixed(0)} mm tall (a hemisphere).</p>
                   {popt.layout === 'full' && Math.abs(designW - s.baseDiameter) > 1 && (
@@ -232,10 +232,17 @@ export default function App() {
                   )}
                 </>
               )}
-              {s.shape === 'pillow' && (
+              {s.shape === 'box' && (
                 <>
-                  <Num label="Bump height" unit="mm" value={s.pillowHeight} min={1} max={Math.max(2, r1(Math.min(designW, designH) * 0.4))} step={0.5} onChange={(v) => set('pillowHeight', v)} slider />
-                  <p className="hint">The design's box ({r1(designW)} × {r1(designH)} mm) is pressed into a soft bump. It stretches the mesh, most in the middle.</p>
+                  <Seg label="Pieces" value={String(s.boxHalves) as '1' | '2'} onChange={(v) => set('boxHalves', v === '2' ? 2 : 1)} options={[['2', 'Two halves (opens)'], ['1', 'One piece']]} />
+                  <Num label={s.boxHalves === 2 ? 'Depth of each half' : 'Depth'} unit="mm" value={s.boxDepth} min={3} max={Math.max(5, r1(Math.min(designW, designH) * 0.65))} step={0.5} onChange={(v) => set('boxDepth', v)} slider />
+                  {s.boxHalves === 2 && (
+                    <Seg label="Hinge side" value={s.hingeSide} onChange={(v) => set('hingeSide', v)} options={[['bottom', 'Bottom'], ['top', 'Top'], ['left', 'Left'], ['right', 'Right']]} />
+                  )}
+                  <p className="hint">
+                    The mesh puffs out following your outline ({r1(designW)} × {r1(designH)} mm), with a thin rim around it.
+                    {s.boxHalves === 2 ? ' Two halves close rim to rim: hinge rings on one side, a snap peg on the other. Use the Open view to see it swing.' : ''}
+                  </p>
                 </>
               )}
               {s.shape === 'bend' && (
@@ -272,15 +279,18 @@ export default function App() {
               <Seg label="Thinner strands" value={s.autoThicken ? 'on' : 'off'} onChange={(v) => set('autoThicken', v === 'on')} options={[['on', 'Thicken to minimum'], ['off', 'Leave as drawn']]} />
               <Num label="Solid edge" unit="mm" value={s.edgeBorder} min={0} max={10} step={0.5} onChange={(v) => set('edgeBorder', v)} />
               <Num label="Clearance" unit="mm" value={s.clearance} min={0} max={1} step={0.05} onChange={(v) => set('clearance', v)} />
-              {(s.shape === 'dome' || s.shape === 'pillow') && (
+              {s.shape === 'dome' && (
                 <Num label="Clamp rim width" unit="mm" value={s.flangeWidth} min={6} max={40} step={1} onChange={(v) => set('flangeWidth', v)} />
+              )}
+              {s.shape === 'box' && (
+                <Num label="Rim width" unit="mm" value={s.boxRim} min={3} max={12} step={0.5} onChange={(v) => set('boxRim', v)} />
               )}
               {s.shape !== 'flat' && <Seg label="Mold material" value={s.material} onChange={(v) => set('material', v)} options={[['PLA', 'PLA'], ['TPU', 'TPU cavity']]} />}
               <Num label="Printer bed size" unit="mm" value={s.bedSize} min={100} max={600} step={1} onChange={(v) => set('bedSize', v)} />
               {s.shape !== 'flat' && (
                 <details>
                   <summary>Mold details</summary>
-                  {(s.shape === 'dome' || s.shape === 'pillow') && (
+                  {(s.shape === 'dome' || s.shape === 'box') && (
                     <>
                       <Num label="Clamp ring thickness" unit="mm" value={s.ringThickness} min={2} max={15} step={0.5} onChange={(v) => set('ringThickness', v)} />
                       <Num label="Alignment pins" unit="" value={s.pinCount} min={2} max={8} step={1} onChange={(v) => set('pinCount', Math.round(v))} />
@@ -365,11 +375,13 @@ function designBoxWidth(svg: ParsedSvg) {
 
 const CAPTIONS: Record<ViewId, string> = {
   formed: 'The finished piece after forming.',
-  blank: 'The flat mesh you print. Red marks strands still thinner than the minimum.',
+  open: 'The box swung open on its hinge.',
+  blank: 'The flat mesh you print (gift box: front left, back with the snap peg right). Red marks strands still thinner than the minimum.',
   assembly: 'The mold set, exploded in the order you use it.',
   cavity: 'Shown as it sits on the print bed.',
   plug: 'Shown as it sits on the print bed.',
   ring: 'Shown as it sits on the print bed.',
+  hinge: 'Split rings that join the hinge holes. Shown as they sit on the print bed.',
   mandrel: 'Shown as it sits on the print bed.',
   shell: 'Shown as it sits on the print bed. Print two.',
 };
@@ -380,7 +392,7 @@ const icon = (d: ReactNode) => (
 
 const SHAPES: { id: ShapeId; label: string; hint: string; icon: ReactNode }[] = [
   { id: 'dome', label: 'Dome', hint: 'round, trims to a circle', icon: icon(<><path d="M6 26 Q24 -2 42 26" /><path d="M3 26h42" /></>) },
-  { id: 'pillow', label: 'Pillow', hint: 'soft bump', icon: icon(<><path d="M4 26 C10 26 12 10 24 10 C36 10 38 26 44 26" /><path d="M3 26h42" /></>) },
+  { id: 'box', label: 'Gift box', hint: 'puffy, opens', icon: icon(<><path d="M4 17 C4 6 14 5 24 5 C34 5 44 6 44 17" /><path d="M4 19 C4 30 14 31 24 31 C34 31 44 30 44 19" opacity="0.5" /><path d="M2 18h44" /></>) },
   { id: 'bend', label: 'Curved panel', hint: 'bends, no stretch', icon: icon(<><path d="M6 24 A22 22 0 0 1 42 24" /><path d="M10 24 A18 18 0 0 1 38 24" opacity="0.4" /></>) },
   { id: 'wrap', label: 'Full wrap', hint: 'ring / lantern', icon: icon(<><ellipse cx="24" cy="8" rx="12" ry="4" /><path d="M12 8v16M36 8v16" /><path d="M12 24a12 4 0 0 0 24 0" /></>) },
   { id: 'flat', label: 'Flat', hint: 'no forming', icon: icon(<><path d="M4 20 L18 12 L44 12 L30 20 Z" /></>) },

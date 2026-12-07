@@ -26,7 +26,8 @@ export interface Pattern {
   frame: { w: number; h: number }; // design size in mm (outline bounds or artboard), centred on origin
 }
 
-export type ShapeId = 'dome' | 'pillow' | 'bend' | 'wrap' | 'flat';
+export type ShapeId = 'dome' | 'box' | 'bend' | 'wrap' | 'flat';
+export type HingeSide = 'bottom' | 'top' | 'left' | 'right';
 export type MoldMaterial = 'PLA' | 'TPU';
 
 export interface Settings {
@@ -36,8 +37,11 @@ export interface Settings {
   baseDiameter: number; // mm
   domeHeight: number; // mm, <= baseDiameter / 2
 
-  // Pillow: the design's bounding rectangle is pressed into a soft bump
-  pillowHeight: number; // mm
+  // Gift box: puffy halves that follow the design's outline, with a thin rim, hinge and clasp
+  boxDepth: number; // mm, depth of each half
+  boxHalves: 1 | 2; // 2 = a box that opens; 1 = a single puffy piece
+  hingeSide: HingeSide;
+  boxRim: number; // mm, flat rim around each half (clamped in the mold)
 
   // Curved panel: bends like part of a cylinder
   bendAngle: number; // degrees of arc the design wraps through (10–180)
@@ -53,7 +57,7 @@ export interface Settings {
   autoThicken: boolean; // widen strands thinner than minStrand up to it
   clearance: number;
   edgeBorder: number; // mm of solid border added just inside the outline
-  flangeWidth: number; // mm, clamp rim outside the forming area (dome, pillow)
+  flangeWidth: number; // mm, clamp rim outside the forming area (dome)
   ringThickness: number;
   moldFloor: number;
   moldWall: number;
@@ -68,13 +72,16 @@ export const DEFAULT_SETTINGS: Settings = {
   shape: 'dome',
   baseDiameter: 100,
   domeHeight: 30,
-  pillowHeight: 15,
+  boxDepth: 25,
+  boxHalves: 2,
+  hingeSide: 'bottom',
+  boxRim: 4,
   bendAngle: 90,
   bendAlong: 'width',
   wrapAlong: 'width',
   wrapOverlap: 6,
-  meshThickness: 1.2,
-  minStrand: 1.2,
+  meshThickness: 1,
+  minStrand: 0.8,
   autoThicken: true,
   clearance: 0.2,
   edgeBorder: 0,
@@ -89,7 +96,23 @@ export const DEFAULT_SETTINGS: Settings = {
   material: 'PLA',
 };
 
-export type PartId = 'formed' | 'blank' | 'thin' | 'cavity' | 'plug' | 'ring' | 'mandrel' | 'shell';
+export type PartId =
+  | 'formed' // formed piece (gift box: front half, closed position)
+  | 'formedBack' // gift box: back half, closed position
+  | 'open' // gift box: front half swung open on its hinge
+  | 'blank'
+  | 'blankBack'
+  | 'inMold' // the blank as it sits in the mold (preview only)
+  | 'thin'
+  | 'cavity'
+  | 'plug'
+  | 'ring'
+  | 'cavity2' // gift box with an uneven outline: the front half's own mold set
+  | 'plug2'
+  | 'ring2'
+  | 'hinge'
+  | 'mandrel'
+  | 'shell';
 
 export interface PartMesh {
   id: PartId;

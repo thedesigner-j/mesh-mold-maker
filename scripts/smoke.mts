@@ -46,9 +46,26 @@ for (let j = -12; j <= 12; j++) for (let i = -12; i <= 12; i++) {
 }
 const hex: Pattern = { mode: 'holes', shapes: holes, strands: [], frame: { w: 100, h: 100 } };
 
+// --- A heart with round holes (solid mode), upright and tilted (tilted = not mirror-symmetric)
+function heart(scale: number, tilt: number): Pattern {
+  const pts: Vec2[] = [];
+  for (let i = 0; i < 160; i++) {
+    const a = (i / 160) * 2 * Math.PI;
+    const x = 16 * Math.sin(a) ** 3, y = 13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a);
+    const r = (tilt * Math.PI) / 180;
+    pts.push([scale * (x * Math.cos(r) - y * Math.sin(r)), scale * (x * Math.sin(r) + y * Math.cos(r))]);
+  }
+  const holes = [];
+  for (let j = -20; j <= 20; j++) for (let i = -20; i <= 20; i++) holes.push(wasm.CrossSection.circle(2.2, 16).translate(i * 6 + (j & 1 ? 3 : 0), j * 5.2));
+  const inner = new wasm.CrossSection([pts], 'NonZero').offset(-1.5, 'Round');
+  const cs = new wasm.CrossSection([pts], 'NonZero').subtract(wasm.CrossSection.union(holes).intersect(inner));
+  const b = cs.bounds();
+  return { mode: 'solid', shapes: [cs.translate(-(b.min[0] + b.max[0]) / 2, -(b.min[1] + b.max[1]) / 2).toPolygons() as Vec2[][]], strands: [], frame: { w: b.max[0] - b.min[0], h: b.max[1] - b.min[1] } };
+}
+
 const EXPECT: Record<ShapeId, string[]> = {
   dome: ['formed', 'blank', 'cavity', 'plug', 'ring'],
-  pillow: ['formed', 'blank', 'cavity', 'plug', 'ring'],
+  box: ['formed', 'formedBack', 'open', 'blank', 'blankBack', 'cavity', 'plug', 'ring', 'hinge'],
   bend: ['formed', 'blank', 'cavity', 'plug'],
   wrap: ['formed', 'blank', 'mandrel', 'shell'],
   flat: ['formed', 'blank'],
@@ -57,7 +74,10 @@ const EXPECT: Record<ShapeId, string[]> = {
 const cases: [string, Pattern, Partial<Settings>][] = [
   ['dome / hex holes', hex, { shape: 'dome' }],
   ['dome / grille', grille, { shape: 'dome', baseDiameter: 140, domeHeight: 25 }],
-  ['pillow / grille', grille, { shape: 'pillow', pillowHeight: 12 }],
+  ['box / heart', heart(3, 0), { shape: 'box' }],
+  ['box / tilted heart (2 mold sets)', heart(3, 20), { shape: 'box', boxDepth: 20 }],
+  ['box / grille, hinge left', grille, { shape: 'box', boxDepth: 20, hingeSide: 'left' }],
+  ['box / grille, one piece', grille, { shape: 'box', boxDepth: 15, boxHalves: 1 }],
   ['bend 90° / grille', grille, { shape: 'bend', bendAngle: 90 }],
   ['bend 180° along height', grille, { shape: 'bend', bendAngle: 180, bendAlong: 'height' }],
   ['wrap / grille', grille, { shape: 'wrap' }],
@@ -72,7 +92,8 @@ for (const [name, pattern, over] of cases) {
   let res;
   try { res = buildAll(wasm, s, pattern); } catch (e) { fail(`${name}: threw ${(e as Error).message}`); continue; }
   console.log(`${name}: ${(performance.now() - t0).toFixed(0)} ms  notes=${JSON.stringify(res.info.notes)}  holes=${res.info.holeCount}`);
-  for (const id of EXPECT[s.shape]) if (!res.parts.find((p) => p.id === id)) fail(`${name}: missing ${id}`);
+  const expect = s.shape === 'box' && s.boxHalves === 1 ? ['formed', 'blank', 'cavity', 'plug', 'ring'] : EXPECT[s.shape];
+  for (const id of expect) if (!res.parts.find((p) => p.id === id)) fail(`${name}: missing ${id}`);
   for (const p of res.parts) {
     const m = new wasm.Manifold(new wasm.Mesh({ numProp: 3, vertProperties: p.positions, triVerts: p.indices }));
     let zmin = Infinity; for (let i = 2; i < p.positions.length; i += 3) zmin = Math.min(zmin, p.positions[i]);
@@ -80,7 +101,7 @@ for (const [name, pattern, over] of cases) {
     const d = res.info.dims[p.id];
     console.log(`  ${p.id.padEnd(8)} ${ok ? 'ok ' : 'BAD'} tris=${String(p.indices.length / 3).padStart(6)} size=${d?.map((x) => x.toFixed(0)).join('×')} zmin=${zmin.toFixed(2)}`);
     if (!ok) fail(`${name}: ${p.id} not a valid solid`);
-    if (p.id !== 'formed' && p.id !== 'thin' && Math.abs(zmin) > 0.01) fail(`${name}: ${p.id} not on the bed (zmin ${zmin})`);
+    if (!['formed', 'formedBack', 'open', 'inMold', 'thin'].includes(p.id) && Math.abs(zmin) > 0.01) fail(`${name}: ${p.id} not on the bed (zmin ${zmin})`);
     m.delete();
   }
   if (res.warnings.length) console.log('  warnings:', res.warnings);

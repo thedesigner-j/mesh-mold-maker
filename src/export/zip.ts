@@ -12,8 +12,26 @@ const FILES: { id: PartId; name: string; qty: number }[] = [
 ];
 
 /** The files this build will export, in order. */
-export function exportFiles(parts: PartMesh[], _s: Settings) {
-  return FILES.filter((f) => parts.some((p) => p.id === f.id));
+export function exportFiles(parts: PartMesh[], s: Settings) {
+  const has = (id: PartId) => parts.some((p) => p.id === id);
+  if (s.shape === 'box') {
+    const two = has('blankBack');
+    const own = has('cavity2'); // front half has its own mold set
+    const mold = two && own ? 'back_mold' : 'mold';
+    const list: { id: PartId; name: string; qty: number }[] = [
+      { id: 'blank', name: two ? 'front_mesh-blank.stl' : 'mesh-blank.stl', qty: 1 },
+      { id: 'blankBack', name: 'back_mesh-blank.stl', qty: 1 },
+      { id: 'cavity', name: `${mold}-cavity.stl`, qty: 1 },
+      { id: 'plug', name: `${mold}-plug.stl`, qty: 1 },
+      { id: 'ring', name: `${mold}-clamp-ring.stl`, qty: 1 },
+      { id: 'cavity2', name: 'front_mold-cavity.stl', qty: 1 },
+      { id: 'plug2', name: 'front_mold-plug.stl', qty: 1 },
+      { id: 'ring2', name: 'front_mold-clamp-ring.stl', qty: 1 },
+      { id: 'hinge', name: 'hinge-rings.stl', qty: 1 },
+    ];
+    return list.filter((f) => has(f.id));
+  }
+  return FILES.filter((f) => has(f.id));
 }
 
 export async function buildZip(parts: PartMesh[], s: Settings, info: BuildInfo, projectName: string): Promise<Blob> {
@@ -38,9 +56,10 @@ export function downloadBlob(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-const SHAPE_NAME = { dome: 'Dome', pillow: 'Pillow', bend: 'Curved panel', wrap: 'Full wrap', flat: 'Flat panel' };
+const SHAPE_NAME = { dome: 'Dome', box: 'Gift box', bend: 'Curved panel', wrap: 'Full wrap', flat: 'Flat panel' };
 
 function formingGuide(s: Settings, info: BuildInfo, name: string, parts: PartMesh[]): string {
+  const has = (id: PartId) => parts.some((p) => p.id === id);
   const dim = (id: PartId) => {
     const d = info.dims[id];
     return d ? `${d[0].toFixed(0)} × ${d[1].toFixed(0)} × ${d[2].toFixed(0)} mm` : '';
@@ -56,11 +75,26 @@ function formingGuide(s: Settings, info: BuildInfo, name: string, parts: PartMes
   3. ${heat}
   4. Press the plug straight down until it bottoms out. Hold 30–60 s while it cools.
   5. Lift the plug and ring, pop out the piece, and trim the rim if you don't need it.`,
-    pillow: `  1. Set the blank in the cavity's pocket, over the pins.
-  2. Drop the clamp ring on top and hold it down (clamps or weights).
+    box: has('blankBack')
+      ? `  BACK HALF (the blank with the peg)
+  1. Set the back blank in the cavity's recess, peg side up; the tabs drop into their notches.
+  2. Put the clamp ring on over the pins (the peg pokes up through its notch) and hold it down.
   3. ${heat}
-  4. Press the plug straight down until it bottoms out. Hold 30–60 s while it cools.
-  5. Remove the ring, pop out the piece, and trim the rim if you don't need it.`,
+  4. Press the plug straight down until its plate sits on the ring. Hold 30–60 s while it cools.
+  5. Lift the plug and ring and pop the half out.
+
+  FRONT HALF (the blank with the clasp hole)
+  6. Turn the front blank over, so the side that printed on the bed faces up, and form it the same way${has('cavity2') ? ' in the front mold set' : ' in the same mold (turn it around if it doesn\'t drop in)'}.
+
+  PUT THE BOX TOGETHER
+  7. Fill it, close the halves rim to rim and line up the tabs.
+  8. Thread a hinge ring through each pair of hinge holes (twist the split open a little). A jump ring, small zip tie or ribbon works too.
+  9. Press the peg through the clasp hole until it snaps. Squeeze the split head to open the box.`
+      : `  1. Turn the blank over, so the side that printed on the bed faces up, and set it in the cavity's recess.
+  2. Put the clamp ring on over the pins and hold it down.
+  3. ${heat}
+  4. Press the plug straight down until its plate sits on the ring. Hold 30–60 s while it cools.
+  5. Lift the plug and ring and pop the piece out.`,
     bend: `  1. Lay the blank centred across the cavity's groove.
   2. ${heat}
   3. Press the plug down into the groove until it bottoms out. Hold 30–60 s while it cools.
@@ -87,6 +121,6 @@ STEPS
 ${steps[s.shape]}
 
 NOTES
-  ${s.shape === 'dome' || s.shape === 'pillow' ? 'This shape stretches the mesh; the pattern is not pre-distorted yet, so openings stretch most where the surface is steepest.' : 'This shape bends without stretching, so the pattern keeps its drawn proportions.'}
+  ${s.shape === 'dome' || s.shape === 'box' ? 'This shape stretches the mesh; the pattern is not pre-distorted yet, so openings stretch most where the surface is steepest.' : 'This shape bends without stretching, so the pattern keeps its drawn proportions.'}
 `;
 }
