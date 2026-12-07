@@ -24,6 +24,7 @@ class Ctx {
   notes: string[] = [];
   readonly CS: ManifoldToplevel['CrossSection'];
   readonly M: ManifoldToplevel['Manifold'];
+  readonly Mesh: ManifoldToplevel['Mesh'];
   readonly s: Settings;
   /** Last thin-strand result, so the check doesn't redo the expensive opening. */
   thinCache: { mat: CrossSection; thin: CrossSection } | null = null;
@@ -31,6 +32,7 @@ class Ctx {
     this.s = s;
     this.CS = wasm.CrossSection;
     this.M = wasm.Manifold;
+    this.Mesh = wasm.Mesh;
   }
   keep<T extends Freeable>(x: T): T {
     this.garbage.push(x);
@@ -501,11 +503,51 @@ function isSymmetric(ctx: Ctx, S: CrossSection): boolean {
 }
 
 /** A prism of `cs` refined and bent so its bottom follows `bottom(x, y)` and its top sits at `top`. */
-function heightPrism(ctx: Ctx, cs: CrossSection, L: number, bottom: (x: number, y: number) => number, top: number): Manifold {
-  return ctx.keep(ctx.keep(ctx.keep(cs.extrude(1)).refineToLength(L)).warp((v) => {
-    const z = v[2];
-    v[2] = bottom(v[0], v[1]) * (1 - z) + top * z;
-  }));
+/**
+ * A solid over `cs` whose underside follows `bottom(x, y)` and whose top is flat at `top`.
+ * The curved face is built on an even grid (sampling the height at every grid point, and splitting each
+ * cell along the diagonal that best follows the surface), then trimmed to the outline. Bending the flat
+ * outline's own triangles instead gives long slivers that zig-zag across creases.
+ */
+function heightPrism(ctx: Ctx, cs: CrossSection, _L: number, bottom: (x: number, y: number) => number, top: number): Manifold {
+  const b = cs.bounds();
+  const span = Math.max(b.max[0] - b.min[0], b.max[1] - b.min[1]);
+  const g = Math.max(0.35, Math.min(1, span / 260)); // grid spacing, mm
+  const x0 = b.min[0] - 1.5 * g, y0 = b.min[1] - 1.5 * g;
+  const nx = Math.ceil((b.max[0] + 1.5 * g - x0) / g) + 1, ny = Math.ceil((b.max[1] + 1.5 * g - y0) / g) + 1;
+  const n = nx * ny;
+  const vp = new Float32Array(2 * n * 3);
+  const h = new Float64Array(n);
+  let lo = top;
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const k = j * nx + i, x = x0 + i * g, y = y0 + j * g;
+    const z = Math.min(top - 0.01, bottom(x, y));
+    h[k] = z; lo = Math.min(lo, z);
+    vp.set([x, y, z], 3 * k);
+    vp.set([x, y, top], 3 * (n + k));
+  }
+  const tris: number[] = [];
+  for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    const a = j * nx + i, bb = a + 1, c = a + nx + 1, d = a + nx;
+    const hc = bottom(x0 + (i + 0.5) * g, y0 + (j + 0.5) * g);
+    const ac = Math.abs((h[a] + h[c]) / 2 - hc) <= Math.abs((h[bb] + h[d]) / 2 - hc);
+    // underside faces down (-z); the top faces up
+    if (ac) tris.push(a, c, bb, a, d, c, n + a, n + bb, n + c, n + a, n + c, n + d);
+    else tris.push(a, d, bb, bb, d, c, n + a, n + bb, n + d, n + bb, n + c, n + d);
+  }
+  // walls round the grid's edge
+  const ring: number[] = [];
+  for (let i = 0; i < nx - 1; i++) ring.push(i);
+  for (let j = 0; j < ny - 1; j++) ring.push(j * nx + nx - 1);
+  for (let i = nx - 1; i > 0; i--) ring.push((ny - 1) * nx + i);
+  for (let j = ny - 1; j > 0; j--) ring.push(j * nx);
+  for (let r = 0; r < ring.length; r++) {
+    const p = ring[r], q = ring[(r + 1) % ring.length];
+    tris.push(p, q, n + q, p, n + q, n + p);
+  }
+  const sheet = ctx.keep(new ctx.M(new ctx.Mesh({ numProp: 3, vertProperties: vp, triVerts: new Uint32Array(tris) })));
+  const prism = ctx.keep(ctx.keep(cs.extrude(top - lo + 2)).translate(0, 0, lo - 1));
+  return ctx.keep(sheet.intersect(prism));
 }
 
 const RIDGE_W = 1;

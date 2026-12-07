@@ -104,6 +104,28 @@ for (const [name, pattern, over] of cases) {
     if (!['formed', 'formedBack', 'open', 'inMold', 'thin'].includes(p.id) && Math.abs(zmin) > 0.01) fail(`${name}: ${p.id} not on the bed (zmin ${zmin})`);
     m.delete();
   }
+  // gift box molds: the curved surfaces should be made of well-shaped triangles, not long slivers
+  // (slivers can't follow the curve and show up as zig-zag ridges)
+  if (s.shape === 'box') for (const id of ['cavity', 'plug']) {
+    const p = res.parts.find((q) => q.id === id);
+    if (!p) continue;
+    const P = p.positions, I = p.indices;
+    let curved = 0, slivers = 0;
+    for (let t = 0; t < I.length; t += 3) {
+      const a = [0, 1, 2].map((k) => [P[3 * I[t + k]], P[3 * I[t + k] + 1], P[3 * I[t + k] + 2]]);
+      const u = a[1].map((v, i) => v - a[0][i]), v = a[2].map((x, i) => x - a[0][i]);
+      const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+      const nz = Math.abs(n[2]) / (Math.hypot(...n) || 1);
+      if (nz < 0.05 || nz > 0.995) continue; // flat or upright faces
+      curved++;
+      const L = [0, 1, 2].map((k) => Math.hypot(...a[(k + 1) % 3].map((x, i) => x - a[k][i])));
+      const minAng = Math.min(...[0, 1, 2].map((k) => { const A = L[k], B = L[(k + 1) % 3], C = L[(k + 2) % 3]; return Math.acos(Math.max(-1, Math.min(1, (B * B + C * C - A * A) / (2 * B * C)))); }));
+      if (minAng < (8 * Math.PI) / 180) slivers++;
+    }
+    const pct = (100 * slivers) / Math.max(1, curved);
+    console.log(`  ${id} curved surface: ${pct.toFixed(1)}% sliver triangles`);
+    if (pct > 3) fail(`${name}: ${id} curved surface is ${pct.toFixed(1)}% slivers`);
+  }
   // gift box: the halves must not run into each other, closed or open
   const solid = (id: string) => {
     const p = res.parts.find((q) => q.id === id);

@@ -213,7 +213,11 @@ export class PuffField {
       e = ex + w * (raw - ex);
     }
     const h = Math.max(0, Math.min(1, 0.5 + (0.5 * (s - e)) / k));
-    return Math.max(0, s + (e - s) * h - k * h * (1 - h));
+    const soft = s + (e - s) * h - k * h * (1 - h);
+    // well inside, use the blurred field alone: the stored grid is only piecewise flat, and mixing it in
+    // there leaves faceted spots (a little diamond on top of the bulge)
+    const A = 2 * this.smooth, t = Math.max(0, Math.min(1, (e - A) / A)), w = t * t * (3 - 2 * t);
+    return Math.max(0, soft + w * (s - soft));
   }
 
   /** Height of the puffy surface at (x, y): 0 outside and on the outline, `depth` on the flat top. */

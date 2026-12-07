@@ -140,7 +140,7 @@ function PartView({ placed }: { placed: Placed }) {
   }, [part]);
   useEffect(() => () => geom.dispose(), [geom]);
   return (
-    <mesh geometry={geom} position={placed.position} rotation={placed.rotation} castShadow receiveShadow>
+    <mesh geometry={geom} position={placed.position} rotation={placed.rotation}>
       <meshStandardMaterial
         color={COLORS[part.id]}
         flatShading
@@ -197,10 +197,10 @@ function Fit({ placed, view }: { placed: Placed[]; view: ViewId }) {
 export function Preview({ parts, view }: { parts: PartMesh[] | null; view: ViewId }) {
   const placed = useMemo(() => (parts ? arrange(parts, view) : []), [parts, view]);
   return (
-    <Canvas camera={{ position: [140, 160, 200], fov: 35, near: 1, far: 5000 }} shadows dpr={[1, 2]}>
+    <Canvas camera={{ position: [140, 160, 200], fov: 35, near: 1, far: 5000 }} dpr={[1, 2]}>
       <color attach="background" args={['#f4f2ee']} />
       <hemisphereLight args={['#ffffff', '#b9b2a6', 1.1]} />
-      <directionalLight position={[150, 300, 120]} intensity={1.6} castShadow />
+      <directionalLight position={[150, 300, 120]} intensity={1.6} />
       <directionalLight position={[-200, 80, -150]} intensity={0.5} />
       <group rotation={[-Math.PI / 2, 0, 0]}>
         {placed.map((p, i) => (
