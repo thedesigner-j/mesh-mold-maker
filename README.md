@@ -4,7 +4,7 @@ A browser app that turns a flat mesh design (SVG) into the parts needed to heat-
 the printable flat mesh blank, the mold cavity, the plug and a clamp ring. Everything is computed
 in the browser, so the built app is just static files you can host anywhere and embed in Webflow.
 
-This is **phase 1 (MVP)** from `docs/Mesh Mold Maker App Spec.pdf`: one dome preset, SVG import,
+This is **phase 1 (MVP)** of the app spec: one dome preset, SVG import,
 cavity + plug + clamp ring, STL export. Pre-distortion, other shapes, piece splitting and connectors
 are phases 2–4.
 
@@ -21,7 +21,6 @@ are phases 2–4.
 | `HOSTING.md` | Step-by-step: GitHub Pages → Webflow |
 | `.github/workflows/deploy.yml` | Builds, tests and publishes to GitHub Pages on every push |
 | `scripts/smoke.mts` | Geometry test (`npm test`) |
-| `docs/` | The app spec |
 
 ## Set it up on another computer
 
