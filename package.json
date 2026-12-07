@@ -1,0 +1,37 @@
+{
+  "name": "mesh-mold-maker",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "lint": "oxlint",
+    "preview": "vite preview",
+    "test": "node scripts/smoke.mts"
+  },
+  "dependencies": {
+    "@react-three/drei": "^10.7.9",
+    "@react-three/fiber": "^9.8.2",
+    "jszip": "^3.10.2",
+    "manifold-3d": "^3.5.5",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "svg-pathdata": "^9.0.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "^0.187.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "oxlint": "^1.94.0",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.0"
+  },
+  "description": "Turns a flat SVG mesh into a printable blank, dome mold pair and clamp ring. Runs fully in the browser.",
+  "engines": {
+    "node": ">=22.18"
+  }
+}
